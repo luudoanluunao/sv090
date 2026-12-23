@@ -8,6 +8,7 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.Heightmap;
 import net.minecraft.world.World;
 
 import java.util.ArrayList;
@@ -23,7 +24,13 @@ final class Strikes {
     // Mỗi việc chạy 1 lần mỗi tick, trả về true khi đã xong
     private static final List<BooleanSupplier> TASKS = new ArrayList<>();
 
+    private static final List<Runnable> RELEASES = new ArrayList<>();
+
     static {
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            RELEASES.forEach(Runnable::run);
+            RELEASES.clear();
+        });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             for (BooleanSupplier task : new ArrayList<>(TASKS)) {
                 if (task.getAsBoolean()) {
@@ -34,7 +41,47 @@ final class Strikes {
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> TASKS.clear());
     }
 
-    static void call(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
+    // Bắn xa: giữ tải khu vực mục tiêu, đợi 2 giây, bắn, rồi trả lại sau 30 giây
+    static void fire(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
+        if (Math.hypot(target.x - owner.getX(), target.z - owner.getZ()) < 64) {
+            call(world, owner, target, type);
+            return;
+        }
+        int cx = ((int) Math.floor(target.x)) >> 4;
+        int cz = ((int) Math.floor(target.z)) >> 4;
+        List<int[]> forced = new ArrayList<>();
+        for (int dx = -5; dx <= 5; dx++) {
+            for (int dz = -5; dz <= 5; dz++) {
+                if (world.setChunkForced(cx + dx, cz + dz, true)) {
+                    forced.add(new int[] {cx + dx, cz + dz});
+                }
+            }
+        }
+        Runnable release = () -> forced.forEach(c -> world.setChunkForced(c[0], c[1], false));
+        RELEASES.add(release);
+        int[] age = {0};
+        TASKS.add(() -> {
+            age[0]++;
+            if (age[0] == 40) {
+                call(world, owner, target, type);
+            }
+            if (age[0] < 600) {
+                return false;
+            }
+            release.run();
+            RELEASES.remove(release);
+            return true;
+        });
+    }
+
+    // Bắn theo toạ độ: tự tìm độ cao mặt đất
+    static void fireAt(ServerWorld world, ServerPlayerEntity owner, int x, int z, String type) {
+        world.getChunk(x >> 4, z >> 4);
+        int y = world.getTopY(Heightmap.Type.WORLD_SURFACE, x, z);
+        fire(world, owner, new Vec3d(x + 0.5, y, z + 0.5), type);
+    }
+
+    private static void call(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
         if (type.equals("nuke")) {
             nuke(world, owner, target);
         } else if (type.equals("stab")) {
