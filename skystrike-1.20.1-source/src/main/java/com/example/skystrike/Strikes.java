@@ -97,6 +97,11 @@ final class Strikes {
             if (age[0] == 40) {
                 BlockState state = world.getBlockState(pos);
                 if (state.getBlock() instanceof PressurePlateBlock) {
+                    // Ngọc ender chỉ kéo được người cùng chiều, nên đưa người chơi về trước
+                    if (player.getServerWorld() != world) {
+                        player.teleport(world, pos.getX() + 0.5, pos.getY() + 0.1,
+                                pos.getZ() + 0.5, player.getYaw(), player.getPitch());
+                    }
                     world.setBlockState(pos, state.with(PressurePlateBlock.POWERED, true), 3);
                     world.updateNeighborsAlways(pos, state.getBlock());
                     world.updateNeighborsAlways(pos.down(), state.getBlock());
