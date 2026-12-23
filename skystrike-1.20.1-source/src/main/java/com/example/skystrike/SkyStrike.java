@@ -1,216 +1,272 @@
 package com.example.skystrike;
 
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.PressurePlateBlock;
-import net.minecraft.entity.TntEntity;
-import net.minecraft.text.Text;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory;
+import net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry;
+import net.minecraft.block.Blocks;
+import net.minecraft.registry.RegistryKey;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.util.Identifier;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.inventory.Inventory;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.screen.GenericContainerScreenHandler;
+import net.minecraft.screen.ScreenHandlerType;
+import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
+import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.util.Hand;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.sound.SoundCategory;
-import net.minecraft.sound.SoundEvents;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.Heightmap;
-import net.minecraft.world.World;
+import net.minecraft.text.Text;
+import net.minecraft.util.TypedActionResult;
+import net.minecraft.world.GameRules;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.BooleanSupplier;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.Map;
+import java.util.UUID;
 
-final class Strikes {
-    // số TNT của từng vòng, từ trong ra ngoài
-    private static final int[] RING_COUNTS = {24, 48, 56, 52, 65, 78, 90, 103, 116, 128};
-    private static final double RING_GAP = 5.0;   // khoảng cách giữa các vòng
-    private static final int BURST_AFTER = 20;    // tick trước khi quả lõi bung ra
+import static net.minecraft.server.command.CommandManager.argument;
+import static net.minecraft.server.command.CommandManager.literal;
 
-    // Mỗi việc chạy 1 lần mỗi tick, trả về true khi đã xong
-    private static final List<BooleanSupplier> TASKS = new ArrayList<>();
+public class SkyStrike implements ModInitializer {
+    private static final String TAG = "StrikeType";
+    private static final long COOLDOWN_MS = 0;
+    private final Map<UUID, Long> lastUse = new HashMap<>();
 
-    private static final List<Runnable> RELEASES = new ArrayList<>();
+    public static GameRules.Key<GameRules.BooleanRule> BLOCK_DAMAGE;
 
-    static {
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
-            RELEASES.forEach(Runnable::run);
-            RELEASES.clear();
-        });
+    public static GameRules.Key<GameRules.BooleanRule> EVERYONE;
+    private final Set<UUID> standing = new HashSet<>();
+
+    @Override
+    public void onInitialize() {
+        // false: chỉ OP được lấy và dùng. true: ai cũng được
+        EVERYONE = GameRuleRegistry.register("skystrikeEveryone",
+                GameRules.Category.MISC, GameRuleFactory.createBooleanRule(false));
+
+        // Bước lên máy thì menu tự hiện, chỉ 1 lần cho tới khi bước ra
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            for (BooleanSupplier task : new ArrayList<>(TASKS)) {
-                if (task.getAsBoolean()) {
-                    TASKS.remove(task);
+            for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
+                boolean onMachine = player.getServerWorld()
+                        .getBlockState(player.getBlockPos().down()).isOf(Blocks.LODESTONE);
+                if (!onMachine) {
+                    standing.remove(player.getUuid());
+                } else if (allowed(player)
+                        && player.currentScreenHandler == player.playerScreenHandler
+                        && standing.add(player.getUuid())) {
+                    openGiveMenu(player);
                 }
             }
         });
-        ServerLifecycleEvents.SERVER_STOPPED.register(server -> TASKS.clear());
-    }
 
-    // Giữ tải khu vực mục tiêu, bắn, rồi trả lại sau 30 giây
-    static void fire(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
-        // Luôn giữ tải khu vực để TNT vòng ngoài không đứng im; chỉ bắn xa mới phải đợi
-        boolean near = Math.hypot(target.x - owner.getX(), target.z - owner.getZ()) < 64;
-        int delay = near ? 1 : 40;
-        int cx = ((int) Math.floor(target.x)) >> 4;
-        int cz = ((int) Math.floor(target.z)) >> 4;
-        List<int[]> forced = new ArrayList<>();
-        for (int dx = -5; dx <= 5; dx++) {
-            for (int dz = -5; dz <= 5; dz++) {
-                if (world.setChunkForced(cx + dx, cz + dz, true)) {
-                    forced.add(new int[] {cx + dx, cz + dz});
+        BLOCK_DAMAGE = GameRuleRegistry.register("skystrikeBlockDamage",
+                GameRules.Category.MISC, GameRuleFactory.createBooleanRule(true));
+
+        CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
+                dispatcher.register(literal("strike")
+                        .requires(source -> source.hasPermissionLevel(2))
+                        .then(literal("give")
+                                .then(literal("nuke").executes(c -> give(c.getSource(), "nuke")))
+                                .then(literal("stab").executes(c -> give(c.getSource(), "stab"))))
+                        .then(aim("nuke"))
+                        .then(aim("stab"))));
+
+        UseItemCallback.EVENT.register((player, world, hand) -> {
+            ItemStack stack = player.getStackInHand(hand);
+            // fishHook != null nghĩa là người chơi đang thu cần
+            if (!(world instanceof ServerWorld serverWorld)
+                    || !(player instanceof ServerPlayerEntity serverPlayer)
+                    || !stack.isOf(Items.FISHING_ROD)
+                    || player.fishHook == null
+                    || !allowed(serverPlayer)) {
+                return TypedActionResult.pass(stack);
+            }
+
+            // Phao đang chạm tấm áp lực gỗ: không bao giờ bắn
+            if (serverWorld.getBlockState(player.fishHook.getBlockPos())
+                    .isIn(BlockTags.WOODEN_PRESSURE_PLATES)) {
+                // Chỉ mở menu khi giữ Shift. Bình thường để phao kích hoạt máy (stasis chamber)
+                if (serverPlayer.isSneaking()) {
+                    openMenu(serverPlayer, hand, player.fishHook.getBlockPos().toImmutable());
                 }
+                return TypedActionResult.pass(stack);
             }
-        }
-        Runnable release = () -> forced.forEach(c -> world.setChunkForced(c[0], c[1], false));
-        RELEASES.add(release);
-        int[] age = {0};
-        TASKS.add(() -> {
-            age[0]++;
-            if (age[0] == delay) {
-                call(world, owner, target, type);
+            if (stack.getNbt() == null || !stack.getNbt().contains(TAG)) {
+                return TypedActionResult.pass(stack);
             }
-            if (age[0] < 600) {
-                return false;
-            }
-            release.run();
-            RELEASES.remove(release);
-            return true;
-        });
-    }
 
-    // Tải chunk của buồng stasis, đợi ngọc ender được nạp, rồi nhấn tấm gỗ
-    static void pressPlate(ServerWorld world, ServerPlayerEntity player, BlockPos pos) {
-        int cx = pos.getX() >> 4;
-        int cz = pos.getZ() >> 4;
-        List<int[]> forced = new ArrayList<>();
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                if (world.setChunkForced(cx + dx, cz + dz, true)) {
-                    forced.add(new int[] {cx + dx, cz + dz});
+            if (stack.getNbt().getString(TAG).equals("stasis")) {
+                ServerWorld chamberWorld = serverWorld.getServer().getWorld(RegistryKey.of(
+                        RegistryKeys.WORLD,
+                        new Identifier(stack.getNbt().getString("StasisDim"))));
+                if (chamberWorld == null) {
+                    player.sendMessage(Text.literal("Không tìm thấy chiều của buồng"), true);
+                    return TypedActionResult.pass(stack);
                 }
+                Strikes.pressPlate(chamberWorld, serverPlayer,
+                        BlockPos.fromLong(stack.getNbt().getLong("StasisPos")));
+                player.sendMessage(Text.literal("Đang kích hoạt buồng stasis..."), true);
+                player.fishHook.discard();
+                return TypedActionResult.success(stack);
             }
-        }
-        Runnable release = () -> forced.forEach(c -> world.setChunkForced(c[0], c[1], false));
-        RELEASES.add(release);
-        int[] age = {0};
-        TASKS.add(() -> {
-            age[0]++;
-            if (age[0] == 40) {
-                BlockState state = world.getBlockState(pos);
-                if (state.getBlock() instanceof PressurePlateBlock) {
-                    world.setBlockState(pos, state.with(PressurePlateBlock.POWERED, true), 3);
-                    world.updateNeighborsAlways(pos, state.getBlock());
-                    world.updateNeighborsAlways(pos.down(), state.getBlock());
-                    world.scheduleBlockTick(pos, state.getBlock(), 20);
-                } else {
-                    player.sendMessage(Text.literal("Không còn tấm gỗ ở buồng stasis"), false);
-                }
-            }
-            if (age[0] < 200) {
-                return false;
-            }
-            release.run();
-            RELEASES.remove(release);
-            return true;
-        });
-    }
 
-    // Bắn theo toạ độ: tự tìm độ cao mặt đất
-    static void fireAt(ServerWorld world, ServerPlayerEntity owner, int x, int z, String type) {
-        world.getChunk(x >> 4, z >> 4);
-        int y = world.getTopY(Heightmap.Type.WORLD_SURFACE, x, z);
-        fire(world, owner, new Vec3d(x + 0.5, y, z + 0.5), type);
-    }
-
-    private static void call(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
-        if (type.equals("nuke")) {
-            nuke(world, owner, target);
-        } else if (type.equals("stab")) {
-            stab(world, owner, target);
-        }
-    }
-
-    // Một quả lõi rơi xuống, rồi bung thành 10 vòng toả ra. Không có âm thanh riêng.
-    private static void nuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        TntEntity core = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
-        int[] age = {0};
-        TASKS.add(() -> {
-            if (++age[0] < BURST_AFTER) {
-                return false;
-            }
-            Vec3d from = core.getPos();
-            core.discard();
-            burst(world, owner, target, from);
-            return true;
-        });
-    }
-
-    private static void burst(ServerWorld world, ServerPlayerEntity owner,
-                              Vec3d target, Vec3d from) {
-        boolean damage = world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE);
-        List<TntEntity> falling = new ArrayList<>();
-        // Một quả ở tâm, rồi 10 vòng bán kính 6 đến 51 block
-        if (damage) {
-            falling.add(spawn(world, owner, from, Vec3d.ZERO, 200));
-        }
-        for (int ring = 0; ring < RING_COUNTS.length; ring++) {
-            int count = RING_COUNTS[ring];
-            double radius = 6 + ring * RING_GAP;
-            for (int i = 0; i < count; i++) {
-                // xê dịch ngẫu nhiên dọc theo vòng, tạo cụm dày và khoảng hở
-                double offset = (world.random.nextDouble() - 0.5) * 3;
-                double angle = Math.PI * 2 * (i + offset) / count;
-                double cos = Math.cos(angle);
-                double sin = Math.sin(angle);
-                if (damage) {
-                    double speed = radius / 41.2;
-                    falling.add(spawn(world, owner, from,
-                            new Vec3d(cos * speed, 0, sin * speed), 200));
-                } else {
-                    world.createExplosion(null, target.x + cos * radius, target.y,
-                            target.z + sin * radius, 4.0f, World.ExplosionSourceType.NONE);
-                }
-            }
-        }
-        // Quả nào chạm đất thì nổ
-        TASKS.add(() -> {
-            falling.removeIf(tnt -> {
-                if (tnt.isOnGround()) {
-                    tnt.setFuse(1);
-                    return true;
-                }
-                return tnt.isRemoved();
-            });
-            return falling.isEmpty();
-        });
-    }
-
-    // Cột TNT thật từ trên mặt đất xuống tới đáy, nổ cùng lúc
-    private static void stab(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        boolean damage = world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE);
-        for (double y = target.y + 15; y > world.getBottomY(); y -= 1) {
-            if (damage) {
-                TntEntity tnt = spawn(world, owner, new Vec3d(target.x, y, target.z),
-                        Vec3d.ZERO, 2);
-                tnt.setNoGravity(true); // giữ nguyên vị trí thành cột
+            long now = System.currentTimeMillis();
+            long wait = COOLDOWN_MS - (now - lastUse.getOrDefault(player.getUuid(), 0L));
+            if (wait > 0) {
+                player.sendMessage(Text.literal("Chờ " + (wait / 1000 + 1) + " giây"), true);
             } else {
-                world.createExplosion(null, target.x, y, target.z, 4.0f,
-                        World.ExplosionSourceType.NONE);
+                net.minecraft.util.hit.HitResult hit = serverPlayer.raycast(1000, 1.0f, false);
+                if (hit.getType() == net.minecraft.util.hit.HitResult.Type.MISS) {
+                    player.sendMessage(Text.literal("Không thấy mục tiêu"), true);
+                } else {
+                    lastUse.put(player.getUuid(), now);
+                    Strikes.fire(serverWorld, serverPlayer, hit.getPos(),
+                            stack.getNbt().getString(TAG));
+                    // Tự thu phao để chỉ trừ đúng 4 độ bền, không cộng thêm phần của game
+                    player.fishHook.discard();
+                    stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
+                    return TypedActionResult.success(stack);
+                }
             }
+            return TypedActionResult.pass(stack);
+        });
+    }
+
+    private static boolean allowed(ServerPlayerEntity player) {
+        return player.hasPermissionLevel(2)
+                || player.getServerWorld().getGameRules().getBoolean(EVERYONE);
+    }
+
+    // Điều kiện lấy đồ: có quyền và đang đứng trên đá nam châm
+    private static boolean canUseMachine(ServerPlayerEntity player) {
+        if (!allowed(player)) {
+            player.sendMessage(Text.literal("Bạn không có quyền dùng máy Orbital"), false);
+            return false;
         }
-        sound(world, target, SoundEvents.ENTITY_GENERIC_EXPLODE, 1.5f);
+        if (!player.getServerWorld().getBlockState(player.getBlockPos().down())
+                .isOf(Blocks.LODESTONE)) {
+            player.sendMessage(Text.literal(
+                    "Hãy đứng trên máy Orbital (đá nam châm)"), false);
+            return false;
+        }
+        return true;
     }
 
-    private static TntEntity spawn(ServerWorld world, ServerPlayerEntity owner,
-                                   Vec3d pos, Vec3d velocity, int fuse) {
-        TntEntity tnt = new TntEntity(world, pos.x, pos.y, pos.z, owner);
-        tnt.setVelocity(velocity);
-        tnt.setFuse(fuse);
-        world.spawnEntity(tnt);
-        return tnt;
+    private static void openGiveMenu(ServerPlayerEntity player) {
+        SimpleInventory items = new SimpleInventory(27);
+        items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Lấy Nuke Shot")));
+        items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Lấy Stab Shot")));
+        player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
+                (syncId, inventory, p) -> new GiveMenu(syncId, inventory, items),
+                Text.literal("Máy Orbital")));
     }
 
-    private static void sound(ServerWorld world, Vec3d pos,
-                              net.minecraft.sound.SoundEvent event, float pitch) {
-        world.playSound(null, pos.x, pos.y, pos.z, event, SoundCategory.PLAYERS, 4.0f, pitch);
+    private static class GiveMenu extends GenericContainerScreenHandler {
+        GiveMenu(int syncId, PlayerInventory inventory, Inventory items) {
+            super(ScreenHandlerType.GENERIC_9X3, syncId, inventory, items, 3);
+        }
+
+        @Override
+        public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
+            if ((slot == 11 || slot == 15) && player instanceof ServerPlayerEntity serverPlayer) {
+                if (canUseMachine(serverPlayer)) {
+                    giveRod(serverPlayer, slot == 11 ? "nuke" : "stab");
+                }
+                serverPlayer.closeHandledScreen();
+            }
+            syncState();
+        }
+
+        @Override
+        public ItemStack quickMove(PlayerEntity player, int slot) {
+            return ItemStack.EMPTY;
+        }
+    }
+
+    private static void openMenu(ServerPlayerEntity player, Hand hand, BlockPos plate) {
+        SimpleInventory items = new SimpleInventory(27);
+        items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Nuke Shot")));
+        items.setStack(13, new ItemStack(Items.ENDER_PEARL).setCustomName(Text.literal("Stasis")));
+        items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Stab Shot")));
+        player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
+                (syncId, inventory, p) -> new LinkMenu(syncId, inventory, items, hand, plate),
+                Text.literal("Chọn đòn")));
+    }
+
+    // Menu kiểu rương: chỉ để bấm, không lấy được đồ
+    private static class LinkMenu extends GenericContainerScreenHandler {
+        private final Hand hand;
+        private final BlockPos plate;
+
+        LinkMenu(int syncId, PlayerInventory inventory, Inventory items, Hand hand,
+                 BlockPos plate) {
+            super(ScreenHandlerType.GENERIC_9X3, syncId, inventory, items, 3);
+            this.hand = hand;
+            this.plate = plate;
+        }
+
+        @Override
+        public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
+            ItemStack rod = player.getStackInHand(hand);
+            if ((slot == 11 || slot == 13 || slot == 15) && rod.isOf(Items.FISHING_ROD)
+                    && player instanceof ServerPlayerEntity serverPlayer) {
+                String type = slot == 11 ? "nuke" : slot == 13 ? "stasis" : "stab";
+                rod.getOrCreateNbt().putString(TAG, type);
+                if (slot == 13) {
+                    rod.getOrCreateNbt().putLong("StasisPos", plate.asLong());
+                    rod.getOrCreateNbt().putString("StasisDim",
+                            serverPlayer.getServerWorld().getRegistryKey().getValue().toString());
+                }
+                player.sendMessage(Text.literal("Đã link " + type), true);
+                serverPlayer.closeHandledScreen();
+            }
+            syncState(); // trả màn hình người chơi về đúng trạng thái
+        }
+
+        @Override
+        public ItemStack quickMove(PlayerEntity player, int slot) {
+            return ItemStack.EMPTY;
+        }
+    }
+
+    // /strike nuke <x> <z>  và  /strike stab <x> <z>
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> aim(
+            String type) {
+        return literal(type).then(argument("x", IntegerArgumentType.integer())
+                .then(argument("z", IntegerArgumentType.integer()).executes(c -> {
+                    ServerPlayerEntity player = c.getSource().getPlayerOrThrow();
+                    Strikes.fireAt(c.getSource().getWorld(), player,
+                            IntegerArgumentType.getInteger(c, "x"),
+                            IntegerArgumentType.getInteger(c, "z"), type);
+                    return 1;
+                })));
+    }
+
+    private static int give(ServerCommandSource source, String type)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        giveRod(player, type);
+        return 1;
+    }
+
+    private static void giveRod(ServerPlayerEntity player, String type) {
+        ItemStack rod = new ItemStack(Items.FISHING_ROD);
+        rod.getOrCreateNbt().putString(TAG, type);
+        rod.setCustomName(Text.literal(type.equals("nuke") ? "Nuke Shot" : "Stab Shot"));
+        if (!player.getInventory().insertStack(rod)) {
+            player.dropItem(rod, false);
+        }
     }
 }
