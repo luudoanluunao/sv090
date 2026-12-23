@@ -18,6 +18,7 @@ import net.minecraft.screen.ScreenHandlerType;
 import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -69,12 +70,25 @@ public class SkyStrike implements ModInitializer {
                     .isIn(BlockTags.WOODEN_PRESSURE_PLATES)) {
                 // Chỉ mở menu khi giữ Shift. Bình thường để phao kích hoạt máy (stasis chamber)
                 if (serverPlayer.isSneaking()) {
-                    openMenu(serverPlayer, hand);
+                    openMenu(serverPlayer, hand, player.fishHook.getBlockPos().toImmutable());
                 }
                 return TypedActionResult.pass(stack);
             }
             if (stack.getNbt() == null || !stack.getNbt().contains(TAG)) {
                 return TypedActionResult.pass(stack);
+            }
+
+            if (stack.getNbt().getString(TAG).equals("stasis")) {
+                String dimension = serverWorld.getRegistryKey().getValue().toString();
+                if (!dimension.equals(stack.getNbt().getString("StasisDim"))) {
+                    player.sendMessage(Text.literal("Buồng stasis ở chiều khác"), true);
+                    return TypedActionResult.pass(stack);
+                }
+                Strikes.pressPlate(serverWorld, serverPlayer,
+                        BlockPos.fromLong(stack.getNbt().getLong("StasisPos")));
+                player.sendMessage(Text.literal("Đang kích hoạt buồng stasis..."), true);
+                player.fishHook.discard();
+                return TypedActionResult.success(stack);
             }
 
             long now = System.currentTimeMillis();
@@ -99,34 +113,41 @@ public class SkyStrike implements ModInitializer {
         });
     }
 
-    private static void openMenu(ServerPlayerEntity player, Hand hand) {
+    private static void openMenu(ServerPlayerEntity player, Hand hand, BlockPos plate) {
         SimpleInventory items = new SimpleInventory(27);
         items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Nuke Shot")));
+        items.setStack(13, new ItemStack(Items.ENDER_PEARL).setCustomName(Text.literal("Stasis")));
         items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Stab Shot")));
         player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
-                (syncId, inventory, p) -> new LinkMenu(syncId, inventory, items, hand),
+                (syncId, inventory, p) -> new LinkMenu(syncId, inventory, items, hand, plate),
                 Text.literal("Chọn đòn")));
     }
 
     // Menu kiểu rương: chỉ để bấm, không lấy được đồ
     private static class LinkMenu extends GenericContainerScreenHandler {
         private final Hand hand;
+        private final BlockPos plate;
 
-        LinkMenu(int syncId, PlayerInventory inventory, Inventory items, Hand hand) {
+        LinkMenu(int syncId, PlayerInventory inventory, Inventory items, Hand hand,
+                 BlockPos plate) {
             super(ScreenHandlerType.GENERIC_9X3, syncId, inventory, items, 3);
             this.hand = hand;
+            this.plate = plate;
         }
 
         @Override
         public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
             ItemStack rod = player.getStackInHand(hand);
-            if ((slot == 11 || slot == 15) && rod.isOf(Items.FISHING_ROD)
+            if ((slot == 11 || slot == 13 || slot == 15) && rod.isOf(Items.FISHING_ROD)
                     && player instanceof ServerPlayerEntity serverPlayer) {
-                String type = slot == 11 ? "nuke" : "stab";
-                String name = slot == 11 ? "Nuke Shot" : "Stab Shot";
+                String type = slot == 11 ? "nuke" : slot == 13 ? "stasis" : "stab";
                 rod.getOrCreateNbt().putString(TAG, type);
-                rod.setCustomName(Text.literal(name));
-                player.sendMessage(Text.literal("Đã gắn " + name), true);
+                if (slot == 13) {
+                    rod.getOrCreateNbt().putLong("StasisPos", plate.asLong());
+                    rod.getOrCreateNbt().putString("StasisDim",
+                            serverPlayer.getServerWorld().getRegistryKey().getValue().toString());
+                }
+                player.sendMessage(Text.literal("Đã link " + type), true);
                 serverPlayer.closeHandledScreen();
             }
             syncState(); // trả màn hình người chơi về đúng trạng thái
