@@ -22,7 +22,7 @@ import static net.minecraft.server.command.CommandManager.literal;
 
 public class SkyStrike implements ModInitializer {
     private static final String TAG = "StrikeType";
-    private static final long COOLDOWN_MS = 10_000;
+    private static final long COOLDOWN_MS = 0;
     private final Map<UUID, Long> lastUse = new HashMap<>();
 
     public static GameRules.Key<GameRules.BooleanRule> BLOCK_DAMAGE;
