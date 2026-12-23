@@ -2,7 +2,11 @@ package com.example.skystrike;
 
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.PressurePlateBlock;
 import net.minecraft.entity.TntEntity;
+import net.minecraft.text.Text;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
@@ -41,12 +45,11 @@ final class Strikes {
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> TASKS.clear());
     }
 
-    // Bắn xa: giữ tải khu vực mục tiêu, đợi 2 giây, bắn, rồi trả lại sau 30 giây
+    // Giữ tải khu vực mục tiêu, bắn, rồi trả lại sau 30 giây
     static void fire(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
-        if (Math.hypot(target.x - owner.getX(), target.z - owner.getZ()) < 64) {
-            call(world, owner, target, type);
-            return;
-        }
+        // Luôn giữ tải khu vực để TNT vòng ngoài không đứng im; chỉ bắn xa mới phải đợi
+        boolean near = Math.hypot(target.x - owner.getX(), target.z - owner.getZ()) < 64;
+        int delay = near ? 1 : 40;
         int cx = ((int) Math.floor(target.x)) >> 4;
         int cz = ((int) Math.floor(target.z)) >> 4;
         List<int[]> forced = new ArrayList<>();
@@ -62,10 +65,47 @@ final class Strikes {
         int[] age = {0};
         TASKS.add(() -> {
             age[0]++;
-            if (age[0] == 40) {
+            if (age[0] == delay) {
                 call(world, owner, target, type);
             }
             if (age[0] < 600) {
+                return false;
+            }
+            release.run();
+            RELEASES.remove(release);
+            return true;
+        });
+    }
+
+    // Tải chunk của buồng stasis, đợi ngọc ender được nạp, rồi nhấn tấm gỗ
+    static void pressPlate(ServerWorld world, ServerPlayerEntity player, BlockPos pos) {
+        int cx = pos.getX() >> 4;
+        int cz = pos.getZ() >> 4;
+        List<int[]> forced = new ArrayList<>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (world.setChunkForced(cx + dx, cz + dz, true)) {
+                    forced.add(new int[] {cx + dx, cz + dz});
+                }
+            }
+        }
+        Runnable release = () -> forced.forEach(c -> world.setChunkForced(c[0], c[1], false));
+        RELEASES.add(release);
+        int[] age = {0};
+        TASKS.add(() -> {
+            age[0]++;
+            if (age[0] == 40) {
+                BlockState state = world.getBlockState(pos);
+                if (state.getBlock() instanceof PressurePlateBlock) {
+                    world.setBlockState(pos, state.with(PressurePlateBlock.POWERED, true), 3);
+                    world.updateNeighborsAlways(pos, state.getBlock());
+                    world.updateNeighborsAlways(pos.down(), state.getBlock());
+                    world.scheduleBlockTick(pos, state.getBlock(), 20);
+                } else {
+                    player.sendMessage(Text.literal("Không còn tấm gỗ ở buồng stasis"), false);
+                }
+            }
+            if (age[0] < 200) {
                 return false;
             }
             release.run();
