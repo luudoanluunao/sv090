@@ -103,7 +103,7 @@ final class Strikes {
         for (double y = target.y + 15; y > world.getBottomY(); y -= 1) {
             if (damage) {
                 TntEntity tnt = spawn(world, owner, new Vec3d(target.x, y, target.z),
-                        Vec3d.ZERO, 30);
+                        Vec3d.ZERO, 2);
                 tnt.setNoGravity(true); // giữ nguyên vị trí thành cột
             } else {
                 world.createExplosion(null, target.x, y, target.z, 4.0f,
