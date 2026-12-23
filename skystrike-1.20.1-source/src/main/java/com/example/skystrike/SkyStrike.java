@@ -9,8 +9,15 @@ import net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.BlockTags;
-import net.minecraft.text.ClickEvent;
-import net.minecraft.util.Formatting;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.inventory.Inventory;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.screen.GenericContainerScreenHandler;
+import net.minecraft.screen.ScreenHandlerType;
+import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
+import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.util.Hand;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -30,8 +37,6 @@ public class SkyStrike implements ModInitializer {
     private static final long COOLDOWN_MS = 0;
     private final Map<UUID, Long> lastUse = new HashMap<>();
 
-    private final Map<UUID, Long> canLink = new HashMap<>();
-
     public static GameRules.Key<GameRules.BooleanRule> BLOCK_DAMAGE;
 
     @Override
@@ -45,9 +50,6 @@ public class SkyStrike implements ModInitializer {
                         .then(literal("give")
                                 .then(literal("nuke").executes(c -> give(c.getSource(), "nuke")))
                                 .then(literal("stab").executes(c -> give(c.getSource(), "stab"))))
-                        .then(literal("link")
-                                .then(literal("nuke").executes(c -> link(c.getSource(), "nuke")))
-                                .then(literal("stab").executes(c -> link(c.getSource(), "stab"))))
                         .then(aim("nuke"))
                         .then(aim("stab"))));
 
@@ -62,14 +64,13 @@ public class SkyStrike implements ModInitializer {
                 return TypedActionResult.pass(stack);
             }
 
-            // Phao đang chạm tấm áp lực gỗ: hiện lựa chọn, không bắn
+            // Phao đang chạm tấm áp lực gỗ: không bao giờ bắn
             if (serverWorld.getBlockState(player.fishHook.getBlockPos())
                     .isIn(BlockTags.WOODEN_PRESSURE_PLATES)) {
-                canLink.put(player.getUuid(), System.currentTimeMillis());
-                player.sendMessage(Text.literal("Chọn đòn: ")
-                        .append(button("[Nuke Shot]", "nuke", Formatting.RED))
-                        .append("  ")
-                        .append(button("[Stab Shot]", "stab", Formatting.AQUA)), false);
+                // Chỉ mở menu khi giữ Shift. Bình thường để phao kích hoạt máy (stasis chamber)
+                if (serverPlayer.isSneaking()) {
+                    openMenu(serverPlayer, hand);
+                }
                 return TypedActionResult.pass(stack);
             }
             if (stack.getNbt() == null || !stack.getNbt().contains(TAG)) {
@@ -88,38 +89,53 @@ public class SkyStrike implements ModInitializer {
                     lastUse.put(player.getUuid(), now);
                     Strikes.fire(serverWorld, serverPlayer, hit.getPos(),
                             stack.getNbt().getString(TAG));
+                    // Tự thu phao để chỉ trừ đúng 4 độ bền, không cộng thêm phần của game
+                    player.fishHook.discard();
+                    stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
+                    return TypedActionResult.success(stack);
                 }
             }
             return TypedActionResult.pass(stack);
         });
     }
 
-    private static Text button(String label, String type, Formatting color) {
-        return Text.literal(label).styled(style -> style.withColor(color)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND,
-                        "/strike link " + type)));
+    private static void openMenu(ServerPlayerEntity player, Hand hand) {
+        SimpleInventory items = new SimpleInventory(27);
+        items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Nuke Shot")));
+        items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Stab Shot")));
+        player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
+                (syncId, inventory, p) -> new LinkMenu(syncId, inventory, items, hand),
+                Text.literal("Chọn đòn")));
     }
 
-    // Gắn đòn vào cần câu đang cầm, giữ nguyên độ bền và phù phép
-    private int link(ServerCommandSource source, String type)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        ItemStack rod = player.getMainHandStack();
-        if (!rod.isOf(Items.FISHING_ROD)) {
-            source.sendError(Text.literal("Hãy cầm cần câu ở tay chính"));
-            return 0;
+    // Menu kiểu rương: chỉ để bấm, không lấy được đồ
+    private static class LinkMenu extends GenericContainerScreenHandler {
+        private final Hand hand;
+
+        LinkMenu(int syncId, PlayerInventory inventory, Inventory items, Hand hand) {
+            super(ScreenHandlerType.GENERIC_9X3, syncId, inventory, items, 3);
+            this.hand = hand;
         }
-        Long touched = canLink.get(player.getUuid());
-        if (touched == null || System.currentTimeMillis() - touched > 60_000) {
-            source.sendError(Text.literal("Hãy quăng phao vào tấm áp lực gỗ trước"));
-            return 0;
+
+        @Override
+        public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
+            ItemStack rod = player.getStackInHand(hand);
+            if ((slot == 11 || slot == 15) && rod.isOf(Items.FISHING_ROD)
+                    && player instanceof ServerPlayerEntity serverPlayer) {
+                String type = slot == 11 ? "nuke" : "stab";
+                String name = slot == 11 ? "Nuke Shot" : "Stab Shot";
+                rod.getOrCreateNbt().putString(TAG, type);
+                rod.setCustomName(Text.literal(name));
+                player.sendMessage(Text.literal("Đã gắn " + name), true);
+                serverPlayer.closeHandledScreen();
+            }
+            syncState(); // trả màn hình người chơi về đúng trạng thái
         }
-        canLink.remove(player.getUuid());
-        String name = type.equals("nuke") ? "Nuke Shot" : "Stab Shot";
-        rod.getOrCreateNbt().putString(TAG, type);
-        rod.setCustomName(Text.literal(name));
-        source.sendFeedback(() -> Text.literal("Đã gắn " + name), false);
-        return 1;
+
+        @Override
+        public ItemStack quickMove(PlayerEntity player, int slot) {
+            return ItemStack.EMPTY;
+        }
     }
 
     // /strike nuke <x> <z>  và  /strike stab <x> <z>
