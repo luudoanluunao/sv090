@@ -3,7 +3,6 @@ package com.example.skystrike;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.entity.TntEntity;
-import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
@@ -18,6 +17,7 @@ import java.util.function.BooleanSupplier;
 final class Strikes {
     private static final int RINGS = 10;          // số vòng Nuke
     private static final double RING_GAP = 5.0;   // khoảng cách giữa các vòng
+    private static final int PER_RING = 60;       // số TNT mỗi vòng
     private static final int BURST_AFTER = 20;    // tick trước khi quả lõi bung ra
 
     // Mỗi việc chạy 1 lần mỗi tick, trả về true khi đã xong
@@ -42,10 +42,9 @@ final class Strikes {
         }
     }
 
-    // Một quả lõi rơi xuống, rồi bung thành 10 vòng toả ra ngoài
+    // Một quả lõi rơi xuống, rồi bung thành 10 vòng toả ra. Không có âm thanh riêng.
     private static void nuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
         TntEntity core = spawn(world, owner, target.add(0, 80, 0), Vec3d.ZERO, 200);
-        sound(world, target, SoundEvents.ENTITY_WITHER_SPAWN, 0.6f);
         int[] age = {0};
         TASKS.add(() -> {
             if (++age[0] < BURST_AFTER) {
@@ -60,55 +59,52 @@ final class Strikes {
 
     private static void burst(ServerWorld world, ServerPlayerEntity owner,
                               Vec3d target, Vec3d from) {
-        world.spawnParticles(ParticleTypes.EXPLOSION_EMITTER,
-                from.x, from.y, from.z, 3, 1, 1, 1, 0);
-        sound(world, target, SoundEvents.ENTITY_GENERIC_EXPLODE, 0.5f);
-
         boolean damage = world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE);
-        // TNT rơi khoảng 66 tick; vận tốc ngang = bán kính / 36.8
-        for (int ring = 0; ring <= RINGS; ring++) {
-            int count = ring == 0 ? 1 : ring * 10;
+        List<TntEntity> falling = new ArrayList<>();
+        // Vòng nào cũng cùng số TNT: vòng trong dày, vòng ngoài thưa
+        for (int ring = 1; ring <= RINGS; ring++) {
             double radius = ring * RING_GAP;
-            for (int i = 0; i < count; i++) {
-                double angle = Math.PI * 2 * i / count;
+            for (int i = 0; i < PER_RING; i++) {
+                double angle = Math.PI * 2 * i / PER_RING;
                 double cos = Math.cos(angle);
                 double sin = Math.sin(angle);
                 if (damage) {
-                    double speed = radius / 36.8;
-                    spawn(world, owner, from, new Vec3d(cos * speed, 0, sin * speed), 70);
+                    double speed = radius / 38.8;
+                    falling.add(spawn(world, owner, from,
+                            new Vec3d(cos * speed, 0, sin * speed), 200));
                 } else {
                     world.createExplosion(null, target.x + cos * radius, target.y,
                             target.z + sin * radius, 4.0f, World.ExplosionSourceType.NONE);
                 }
             }
         }
+        // Quả nào chạm đất thì nổ
+        TASKS.add(() -> {
+            falling.removeIf(tnt -> {
+                if (tnt.isOnGround()) {
+                    tnt.setFuse(1);
+                    return true;
+                }
+                return tnt.isRemoved();
+            });
+            return falling.isEmpty();
+        });
     }
 
-    // Tia sáng từ trời, một quả TNT rơi xuống, rồi khoan dần tới đáy
+    // Cột TNT thật từ trên mặt đất xuống tới đáy, nổ cùng lúc
     private static void stab(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        TntEntity core = spawn(world, owner, target.add(0, 40, 0), Vec3d.ZERO, 200);
-        sound(world, target, SoundEvents.ENTITY_WITHER_SPAWN, 1.5f);
-        int[] age = {0};
-        double[] depth = {target.y};
-        TASKS.add(() -> {
-            for (int h = 0; h < 40; h++) {
-                world.spawnParticles(ParticleTypes.END_ROD,
-                        target.x, target.y + h, target.z, 2, 0.15, 0.4, 0.15, 0);
+        boolean damage = world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE);
+        for (double y = target.y + 15; y > world.getBottomY(); y -= 1) {
+            if (damage) {
+                TntEntity tnt = spawn(world, owner, new Vec3d(target.x, y, target.z),
+                        Vec3d.ZERO, 30);
+                tnt.setNoGravity(true); // giữ nguyên vị trí thành cột
+            } else {
+                world.createExplosion(null, target.x, y, target.z, 4.0f,
+                        World.ExplosionSourceType.NONE);
             }
-            if (++age[0] < 52) {
-                return false;
-            }
-            core.discard();
-            World.ExplosionSourceType type =
-                    world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)
-                            ? World.ExplosionSourceType.TNT
-                            : World.ExplosionSourceType.NONE;
-            // 3 tầng mỗi tick để thấy hố khoan sâu dần
-            for (int i = 0; i < 3 && depth[0] > world.getBottomY(); i++, depth[0] -= 2) {
-                world.createExplosion(null, target.x, depth[0], target.z, 7.0f, type);
-            }
-            return depth[0] <= world.getBottomY();
-        });
+        }
+        sound(world, target, SoundEvents.ENTITY_GENERIC_EXPLODE, 1.5f);
     }
 
     private static TntEntity spawn(ServerWorld world, ServerPlayerEntity owner,
