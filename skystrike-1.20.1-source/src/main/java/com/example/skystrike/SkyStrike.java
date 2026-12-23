@@ -8,6 +8,9 @@ import net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory;
 import net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.text.ClickEvent;
+import net.minecraft.util.Formatting;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -27,6 +30,8 @@ public class SkyStrike implements ModInitializer {
     private static final long COOLDOWN_MS = 0;
     private final Map<UUID, Long> lastUse = new HashMap<>();
 
+    private final Map<UUID, Long> canLink = new HashMap<>();
+
     public static GameRules.Key<GameRules.BooleanRule> BLOCK_DAMAGE;
 
     @Override
@@ -40,6 +45,9 @@ public class SkyStrike implements ModInitializer {
                         .then(literal("give")
                                 .then(literal("nuke").executes(c -> give(c.getSource(), "nuke")))
                                 .then(literal("stab").executes(c -> give(c.getSource(), "stab"))))
+                        .then(literal("link")
+                                .then(literal("nuke").executes(c -> link(c.getSource(), "nuke")))
+                                .then(literal("stab").executes(c -> link(c.getSource(), "stab"))))
                         .then(aim("nuke"))
                         .then(aim("stab"))));
 
@@ -49,10 +57,22 @@ public class SkyStrike implements ModInitializer {
             if (!(world instanceof ServerWorld serverWorld)
                     || !(player instanceof ServerPlayerEntity serverPlayer)
                     || !stack.isOf(Items.FISHING_ROD)
-                    || stack.getNbt() == null
-                    || !stack.getNbt().contains(TAG)
                     || player.fishHook == null
                     || !serverPlayer.hasPermissionLevel(2)) {
+                return TypedActionResult.pass(stack);
+            }
+
+            // Phao đang chạm tấm áp lực gỗ: hiện lựa chọn, không bắn
+            if (serverWorld.getBlockState(player.fishHook.getBlockPos())
+                    .isIn(BlockTags.WOODEN_PRESSURE_PLATES)) {
+                canLink.put(player.getUuid(), System.currentTimeMillis());
+                player.sendMessage(Text.literal("Chọn đòn: ")
+                        .append(button("[Nuke Shot]", "nuke", Formatting.RED))
+                        .append("  ")
+                        .append(button("[Stab Shot]", "stab", Formatting.AQUA)), false);
+                return TypedActionResult.pass(stack);
+            }
+            if (stack.getNbt() == null || !stack.getNbt().contains(TAG)) {
                 return TypedActionResult.pass(stack);
             }
 
@@ -74,6 +94,34 @@ public class SkyStrike implements ModInitializer {
         });
     }
 
+    private static Text button(String label, String type, Formatting color) {
+        return Text.literal(label).styled(style -> style.withColor(color)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND,
+                        "/strike link " + type)));
+    }
+
+    // Gắn đòn vào cần câu đang cầm, giữ nguyên độ bền và phù phép
+    private int link(ServerCommandSource source, String type)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        ItemStack rod = player.getMainHandStack();
+        if (!rod.isOf(Items.FISHING_ROD)) {
+            source.sendError(Text.literal("Hãy cầm cần câu ở tay chính"));
+            return 0;
+        }
+        Long touched = canLink.get(player.getUuid());
+        if (touched == null || System.currentTimeMillis() - touched > 60_000) {
+            source.sendError(Text.literal("Hãy quăng phao vào tấm áp lực gỗ trước"));
+            return 0;
+        }
+        canLink.remove(player.getUuid());
+        String name = type.equals("nuke") ? "Nuke Shot" : "Stab Shot";
+        rod.getOrCreateNbt().putString(TAG, type);
+        rod.setCustomName(Text.literal(name));
+        source.sendFeedback(() -> Text.literal("Đã gắn " + name), false);
+        return 1;
+    }
+
     // /strike nuke <x> <z>  và  /strike stab <x> <z>
     private static com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> aim(
             String type) {
@@ -92,7 +140,7 @@ public class SkyStrike implements ModInitializer {
         ServerPlayerEntity player = source.getPlayerOrThrow();
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.getOrCreateNbt().putString(TAG, type);
-        rod.setCustomName(Text.literal(type.equals("nuke") ? "Cần câu Nuke" : "Cần câu Stab"));
+        rod.setCustomName(Text.literal(type.equals("nuke") ? "Nuke Shot" : "Stab Shot"));
         if (!player.getInventory().insertStack(rod)) {
             player.dropItem(rod, false);
         }
