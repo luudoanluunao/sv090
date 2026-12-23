@@ -7,46 +7,54 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
 final class Strikes {
+    private static final int NUKE_HEIGHT = 60;
+    private static final int NUKE_FUSE = 75;
+    private static final int NUKE_RINGS = 8;
+    private static final double RING_GAP = 5.0;
+
     static void call(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
         if (type.equals("nuke")) {
             nuke(world, owner, target);
         } else if (type.equals("stab")) {
-            stab(world, owner, target);
+            stab(world, target);
         }
     }
 
-    // 5 vòng tròn TNT rơi từ trên cao
+    // Quả ở tâm và 8 vòng tròn đồng tâm, bán kính tới 40 block
     private static void nuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        spawn(world, owner, target.add(0, 40, 0), 80);
-        for (int ring = 1; ring <= 5; ring++) {
-            int count = ring * 8;
-            double radius = ring * 4;
+        drop(world, owner, target, 0, 0);
+        for (int ring = 1; ring <= NUKE_RINGS; ring++) {
+            int count = ring * 12;
+            double radius = ring * RING_GAP;
             for (int i = 0; i < count; i++) {
                 double angle = Math.PI * 2 * i / count;
-                spawn(world, owner, target.add(Math.cos(angle) * radius, 40,
-                        Math.sin(angle) * radius), 80);
+                drop(world, owner, target, Math.cos(angle) * radius, Math.sin(angle) * radius);
             }
         }
     }
 
-    // Một cột TNT khoan từ mục tiêu xuống đáy, tối đa 30 quả
-    private static void stab(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        double y = target.y;
-        for (int i = 0; i < 30 && y > world.getBottomY(); i++, y -= 3) {
-            spawn(world, owner, new Vec3d(target.x, y, target.z), 10);
-        }
-    }
-
-    private static void spawn(ServerWorld world, ServerPlayerEntity owner, Vec3d pos, int fuse) {
+    private static void drop(ServerWorld world, ServerPlayerEntity owner, Vec3d target,
+                             double dx, double dz) {
         if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
-            // Không phá block: nổ ngay tại độ cao mục tiêu
-            double y = fuse == 80 ? pos.y - 40 : pos.y;
-            world.createExplosion(null, pos.x, y, pos.z, 4.0f, World.ExplosionSourceType.NONE);
+            world.createExplosion(null, target.x + dx, target.y, target.z + dz,
+                    4.0f, World.ExplosionSourceType.NONE);
             return;
         }
-        TntEntity tnt = new TntEntity(world, pos.x, pos.y, pos.z, owner);
+        TntEntity tnt = new TntEntity(world, target.x + dx, target.y + NUKE_HEIGHT,
+                target.z + dz, owner);
         tnt.setVelocity(Vec3d.ZERO);
-        tnt.setFuse(fuse);
+        tnt.setFuse(NUKE_FUSE);
         world.spawnEntity(tnt);
+    }
+
+    // Nổ cùng lúc từ mục tiêu xuống đáy thế giới, tạo một giếng sâu
+    private static void stab(ServerWorld world, Vec3d target) {
+        World.ExplosionSourceType type =
+                world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)
+                        ? World.ExplosionSourceType.TNT
+                        : World.ExplosionSourceType.NONE;
+        for (double y = target.y; y > world.getBottomY(); y -= 2) {
+            world.createExplosion(null, target.x, y, target.z, 6.0f, type);
+        }
     }
 }
