@@ -1,5 +1,6 @@
 package com.example.skystrike;
 
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
@@ -18,6 +19,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import static net.minecraft.server.command.CommandManager.argument;
 import static net.minecraft.server.command.CommandManager.literal;
 
 public class SkyStrike implements ModInitializer {
@@ -37,7 +39,9 @@ public class SkyStrike implements ModInitializer {
                         .requires(source -> source.hasPermissionLevel(2))
                         .then(literal("give")
                                 .then(literal("nuke").executes(c -> give(c.getSource(), "nuke")))
-                                .then(literal("stab").executes(c -> give(c.getSource(), "stab"))))));
+                                .then(literal("stab").executes(c -> give(c.getSource(), "stab"))))
+                        .then(aim("nuke"))
+                        .then(aim("stab"))));
 
         UseItemCallback.EVENT.register((player, world, hand) -> {
             ItemStack stack = player.getStackInHand(hand);
@@ -57,12 +61,30 @@ public class SkyStrike implements ModInitializer {
             if (wait > 0) {
                 player.sendMessage(Text.literal("Chờ " + (wait / 1000 + 1) + " giây"), true);
             } else {
-                lastUse.put(player.getUuid(), now);
-                Strikes.call(serverWorld, serverPlayer, player.fishHook.getPos(),
-                        stack.getNbt().getString(TAG));
+                net.minecraft.util.hit.HitResult hit = serverPlayer.raycast(1000, 1.0f, false);
+                if (hit.getType() == net.minecraft.util.hit.HitResult.Type.MISS) {
+                    player.sendMessage(Text.literal("Không thấy mục tiêu"), true);
+                } else {
+                    lastUse.put(player.getUuid(), now);
+                    Strikes.fire(serverWorld, serverPlayer, hit.getPos(),
+                            stack.getNbt().getString(TAG));
+                }
             }
             return TypedActionResult.pass(stack);
         });
+    }
+
+    // /strike nuke <x> <z>  và  /strike stab <x> <z>
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> aim(
+            String type) {
+        return literal(type).then(argument("x", IntegerArgumentType.integer())
+                .then(argument("z", IntegerArgumentType.integer()).executes(c -> {
+                    ServerPlayerEntity player = c.getSource().getPlayerOrThrow();
+                    Strikes.fireAt(c.getSource().getWorld(), player,
+                            IntegerArgumentType.getInteger(c, "x"),
+                            IntegerArgumentType.getInteger(c, "z"), type);
+                    return 1;
+                })));
     }
 
     private static int give(ServerCommandSource source, String type)
