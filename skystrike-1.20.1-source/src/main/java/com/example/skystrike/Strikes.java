@@ -15,9 +15,9 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 
 final class Strikes {
-    private static final int RINGS = 10;          // số vòng Nuke
+    // số TNT của từng vòng, từ trong ra ngoài
+    private static final int[] RING_COUNTS = {24, 48, 56, 52, 65, 78, 90, 103, 116, 128};
     private static final double RING_GAP = 5.0;   // khoảng cách giữa các vòng
-    private static final int PER_RING = 60;       // số TNT mỗi vòng
     private static final int BURST_AFTER = 20;    // tick trước khi quả lõi bung ra
 
     // Mỗi việc chạy 1 lần mỗi tick, trả về true khi đã xong
@@ -44,7 +44,7 @@ final class Strikes {
 
     // Một quả lõi rơi xuống, rồi bung thành 10 vòng toả ra. Không có âm thanh riêng.
     private static void nuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        TntEntity core = spawn(world, owner, target.add(0, 80, 0), Vec3d.ZERO, 200);
+        TntEntity core = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
         int[] age = {0};
         TASKS.add(() -> {
             if (++age[0] < BURST_AFTER) {
@@ -61,15 +61,21 @@ final class Strikes {
                               Vec3d target, Vec3d from) {
         boolean damage = world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE);
         List<TntEntity> falling = new ArrayList<>();
-        // Vòng nào cũng cùng số TNT: vòng trong dày, vòng ngoài thưa
-        for (int ring = 1; ring <= RINGS; ring++) {
-            double radius = ring * RING_GAP;
-            for (int i = 0; i < PER_RING; i++) {
-                double angle = Math.PI * 2 * i / PER_RING;
+        // Một quả ở tâm, rồi 10 vòng bán kính 6 đến 51 block
+        if (damage) {
+            falling.add(spawn(world, owner, from, Vec3d.ZERO, 200));
+        }
+        for (int ring = 0; ring < RING_COUNTS.length; ring++) {
+            int count = RING_COUNTS[ring];
+            double radius = 6 + ring * RING_GAP;
+            for (int i = 0; i < count; i++) {
+                // xê dịch ngẫu nhiên dọc theo vòng, tạo cụm dày và khoảng hở
+                double offset = (world.random.nextDouble() - 0.5) * 3;
+                double angle = Math.PI * 2 * (i + offset) / count;
                 double cos = Math.cos(angle);
                 double sin = Math.sin(angle);
                 if (damage) {
-                    double speed = radius / 38.8;
+                    double speed = radius / 41.2;
                     falling.add(spawn(world, owner, from,
                             new Vec3d(cos * speed, 0, sin * speed), 200));
                 } else {
