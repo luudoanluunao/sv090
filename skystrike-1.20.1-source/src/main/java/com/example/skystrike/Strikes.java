@@ -3,8 +3,12 @@ package com.example.skystrike;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.block.BlockState;
-import net.minecraft.block.PressurePlateBlock;
+import net.minecraft.block.TrapdoorBlock;
+import net.minecraft.state.property.Properties;
 import net.minecraft.entity.TntEntity;
+import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.util.math.Box;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -77,7 +81,7 @@ final class Strikes {
         });
     }
 
-    // Tải chunk của buồng stasis, đợi ngọc ender được nạp, rồi nhấn tấm gỗ
+    // Tải chunk của buồng stasis. Chỉ hoạt động nếu có ngọc ender của người chơi trong buồng
     static void pressPlate(ServerWorld world, ServerPlayerEntity player, BlockPos pos) {
         int cx = pos.getX() >> 4;
         int cz = pos.getZ() >> 4;
@@ -92,30 +96,56 @@ final class Strikes {
         Runnable release = () -> forced.forEach(c -> world.setChunkForced(c[0], c[1], false));
         RELEASES.add(release);
         int[] age = {0};
-        TASKS.add(() -> {
-            age[0]++;
-            if (age[0] == 40) {
-                BlockState state = world.getBlockState(pos);
-                if (state.getBlock() instanceof PressurePlateBlock) {
-                    // Ngọc ender chỉ kéo được người cùng chiều, nên đưa người chơi về trước
-                    if (player.getServerWorld() != world) {
-                        player.teleport(world, pos.getX() + 0.5, pos.getY() + 0.1,
-                                pos.getZ() + 0.5, player.getYaw(), player.getPitch());
-                    }
-                    world.setBlockState(pos, state.with(PressurePlateBlock.POWERED, true), 3);
-                    world.updateNeighborsAlways(pos, state.getBlock());
-                    world.updateNeighborsAlways(pos.down(), state.getBlock());
-                    world.scheduleBlockTick(pos, state.getBlock(), 20);
-                } else {
-                    player.sendMessage(Text.literal("Không còn tấm gỗ ở buồng stasis"), false);
-                }
-            }
-            if (age[0] < 200) {
-                return false;
-            }
+        List<EnderPearlEntity> pearls = new ArrayList<>();
+        BooleanSupplier finish = () -> {
             release.run();
             RELEASES.remove(release);
             return true;
+        };
+        TASKS.add(() -> {
+            age[0]++;
+            if (age[0] < 40) {
+                return false;
+            }
+            if (age[0] == 40) {
+                pearls.addAll(world.getEntitiesByClass(EnderPearlEntity.class,
+                        new Box(pos).expand(8), pearl -> {
+                            NbtCompound nbt = pearl.writeNbt(new NbtCompound());
+                            return nbt.containsUuid("Owner")
+                                    && nbt.getUuid("Owner").equals(player.getUuid());
+                        }));
+                // Đóng mọi cửa sập đang mở quanh ngọc (cách tối đa 2 block)
+                int closed = 0;
+                for (EnderPearlEntity pearl : pearls) {
+                    for (BlockPos near : BlockPos.iterateOutwards(pearl.getBlockPos(), 2, 2, 2)) {
+                        BlockState state = world.getBlockState(near);
+                        if (state.getBlock() instanceof TrapdoorBlock && state.get(Properties.OPEN)) {
+                            world.setBlockState(near, state.with(Properties.OPEN, false), 3);
+                            closed++;
+                        }
+                    }
+                }
+                if (closed == 0) {
+                    player.sendMessage(Text.literal(pearls.isEmpty()
+                            ? "Buồng stasis không có ngọc ender của bạn"
+                            : "Không thấy cửa sập đang mở cạnh ngọc"), false);
+                    return finish.getAsBoolean();
+                }
+                return false;
+            }
+            // Cùng chiều thì game tự tele. Khác chiều: đợi ngọc rơi trúng đất rồi mới đưa về
+            for (EnderPearlEntity pearl : pearls) {
+                if (pearl.isRemoved()) {
+                    if (!player.isDisconnected() && player.isAlive()
+                            && player.getServerWorld() != world) {
+                        player.teleport(world, pearl.getX(), pearl.getY(), pearl.getZ(),
+                                player.getYaw(), player.getPitch());
+                        player.damage(world.getDamageSources().fall(), 5.0f);
+                    }
+                    return finish.getAsBoolean();
+                }
+            }
+            return age[0] >= 200 && finish.getAsBoolean();
         });
     }
 
