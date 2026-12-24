@@ -159,6 +159,8 @@ final class Strikes {
     private static void call(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
         if (type.equals("nuke")) {
             nuke(world, owner, target);
+        } else if (type.equals("groundnuke")) {
+            groundNuke(world, owner, target);
         } else if (type.equals("stab")) {
             stab(world, owner, target);
         }
@@ -198,18 +200,21 @@ final class Strikes {
                 double sin = Math.sin(angle);
                 if (damage) {
                     double speed = radius / 41.2;
-                    falling.add(spawn(world, owner, from,
-                            new Vec3d(cos * speed, 0, sin * speed), 200));
+                    TntEntity tnt = spawn(world, owner, from,
+                            new Vec3d(cos * speed, 0, sin * speed), 200);
+                    tnt.noClip = true; // rơi xuyên qua cây, mái nhà, đồi
+                    falling.add(tnt);
                 } else {
                     world.createExplosion(null, target.x + cos * radius, target.y,
                             target.z + sin * radius, 4.0f, World.ExplosionSourceType.NONE);
                 }
             }
         }
-        // Quả nào chạm đất thì nổ
+        // Quả nào xuống tới độ cao mục tiêu thì nổ
         TASKS.add(() -> {
             falling.removeIf(tnt -> {
-                if (tnt.isOnGround()) {
+                if (tnt.getY() <= target.y + 0.5) {
+                    tnt.setVelocity(Vec3d.ZERO);
                     tnt.setFuse(1);
                     return true;
                 }
@@ -217,6 +222,27 @@ final class Strikes {
             });
             return falling.isEmpty();
         });
+    }
+
+    // TNT hiện ngay tại toạ độ rồi bay ngang toả thành các vòng, sau 2 giây thì nổ
+    private static void groundNuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
+        if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
+            burst(world, owner, target, target); // chế độ không phá block
+            return;
+        }
+        spawn(world, owner, target, Vec3d.ZERO, 40).setNoGravity(true);
+        for (int ring = 0; ring < RING_COUNTS.length; ring++) {
+            int count = RING_COUNTS[ring];
+            double speed = (6 + ring * RING_GAP) / 27.7; // bay đủ bán kính sau 40 tick
+            for (int i = 0; i < count; i++) {
+                double offset = (world.random.nextDouble() - 0.5) * 3;
+                double angle = Math.PI * 2 * (i + offset) / count;
+                TntEntity tnt = spawn(world, owner, target,
+                        new Vec3d(Math.cos(angle) * speed, 0, Math.sin(angle) * speed), 40);
+                tnt.setNoGravity(true);
+                tnt.noClip = true;
+            }
+        }
     }
 
     // Cột TNT thật từ trên mặt đất xuống tới đáy, nổ cùng lúc
