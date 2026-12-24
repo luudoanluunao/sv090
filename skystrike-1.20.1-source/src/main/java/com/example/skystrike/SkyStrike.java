@@ -127,7 +127,10 @@ public class SkyStrike implements ModInitializer {
                 if (!magazine.isEmpty()) {
                     NbtCompound shot = magazine.getCompound(0);
                     Strikes.fire(serverWorld, serverPlayer, new Vec3d(shot.getInt("x") + 0.5,
-                            shot.getInt("y"), shot.getInt("z") + 0.5), shot.getString("type"));
+                            shot.getInt("y"), shot.getInt("z") + 0.5),
+                            // Nuke trong băng đạn: toả ra ngay tại toạ độ, không rơi từ trời
+                            shot.getString("type").equals("nuke")
+                                    ? "groundnuke" : shot.getString("type"));
                     magazine.remove(0);
                     player.sendMessage(Text.literal("Đã bắn, còn " + magazine.size()), true);
                     if (magazine.isEmpty()) {
