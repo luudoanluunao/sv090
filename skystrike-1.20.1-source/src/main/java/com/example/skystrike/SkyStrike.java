@@ -93,12 +93,25 @@ public class SkyStrike implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
                 dispatcher.register(literal("orbital")
                         .requires(source -> source.hasPermissionLevel(2))
-                        .then(literal("strike").then(literal("magazine")
+                        .then(literal("strike")
+                                .then(literal("link").then(literal("magazine")
+                                        .executes(c -> linkMagazine(c.getSource()))))
+                                .then(literal("magazine")
                                 .then(literal("add").then(argument("pos", BlockPosArgumentType.blockPos())
                                         .then(literal("nuke").executes(c -> load(c.getSource(),
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "nuke")))
                                         .then(literal("stab").executes(c -> load(c.getSource(),
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "stab")))))
+                                .then(literal("list").executes(c -> list(c.getSource())))
+                                .then(literal("remove").then(argument("number", IntegerArgumentType.integer(1))
+                                        .executes(c -> remove(c.getSource(),
+                                                IntegerArgumentType.getInteger(c, "number")))))
+                                .then(literal("list").executes(c -> list(c.getSource())))
+                                .then(literal("fire")
+                                        .executes(c -> fireList(c.getSource(), 0))
+                                        .then(argument("number", IntegerArgumentType.integer(1))
+                                                .executes(c -> fireList(c.getSource(),
+                                                        IntegerArgumentType.getInteger(c, "number")))))
                                 .then(literal("clear").executes(c -> clear(c.getSource())))))));
 
         UseItemCallback.EVENT.register((player, world, hand) -> {
@@ -126,11 +139,7 @@ public class SkyStrike implements ModInitializer {
                 NbtList magazine = stack.getNbt().getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
                 if (!magazine.isEmpty()) {
                     NbtCompound shot = magazine.getCompound(0);
-                    Strikes.fire(serverWorld, serverPlayer, new Vec3d(shot.getInt("x") + 0.5,
-                            shot.getInt("y"), shot.getInt("z") + 0.5),
-                            // Nuke trong băng đạn: toả ra ngay tại toạ độ, không rơi từ trời
-                            shot.getString("type").equals("nuke")
-                                    ? "groundnuke" : shot.getString("type"));
+                    fireShot(serverWorld, serverPlayer, shot);
                     magazine.remove(0);
                     player.sendMessage(Text.literal("Đã bắn, còn " + magazine.size()), true);
                     if (magazine.isEmpty()) {
@@ -299,29 +308,134 @@ public class SkyStrike implements ModInitializer {
                 })));
     }
 
-    private static int load(ServerCommandSource source, BlockPos pos, String type)
+    // Băng đạn đã nạp nhưng chưa gắn vào cần, mỗi người chơi một cái
+    private final Map<UUID, NbtList> pending = new HashMap<>();
+
+    private int load(ServerCommandSource source, BlockPos pos, String type)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ItemStack rod = source.getPlayerOrThrow().getMainHandStack();
-        if (!rod.isOf(Items.FISHING_ROD)) {
-            source.sendError(Text.literal("Hãy cầm cần câu ở tay chính"));
-            return 0;
-        }
-        NbtList magazine = rod.getOrCreateNbt().getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
+        NbtList magazine = pending.computeIfAbsent(
+                source.getPlayerOrThrow().getUuid(), id -> new NbtList());
         NbtCompound shot = new NbtCompound();
         shot.putInt("x", pos.getX());
         shot.putInt("y", pos.getY());
         shot.putInt("z", pos.getZ());
         shot.putString("type", type);
         magazine.add(shot);
-        rod.getOrCreateNbt().put(MAGAZINE, magazine);
-        source.sendFeedback(() -> Text.literal(
-                "Đã nạp " + type + ", băng đạn có " + magazine.size()), false);
+        source.sendFeedback(() -> Text.literal("Đã nạp " + type + ", băng đạn có "
+                + magazine.size() + ". Gõ /orbital strike link magazine"), false);
         return 1;
     }
 
-    private static int clear(ServerCommandSource source)
+    private int linkMagazine(ServerCommandSource source)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ItemStack rod = source.getPlayerOrThrow().getMainHandStack();
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        ItemStack rod = player.getMainHandStack();
+        NbtList loaded = pending.get(player.getUuid());
+        if (!rod.isOf(Items.FISHING_ROD) || loaded == null) {
+            source.sendError(Text.literal("Hãy nạp đạn trước và cầm cần câu ở tay chính"));
+            return 0;
+        }
+        rod.getOrCreateNbt().put(MAGAZINE, loaded);
+        pending.remove(player.getUuid());
+        source.sendFeedback(() -> Text.literal("Đã gắn " + loaded.size() + " phát vào cần"), false);
+        return 1;
+    }
+
+    // Băng đang nạp; nếu không có thì là băng trong cần đang cầm
+    private NbtList currentMagazine(ServerPlayerEntity player) {
+        NbtList loaded = pending.get(player.getUuid());
+        if (loaded != null) {
+            return loaded;
+        }
+        NbtCompound nbt = player.getMainHandStack().getNbt();
+        return nbt == null ? new NbtList() : nbt.getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
+    }
+
+    private int list(ServerCommandSource source)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        NbtList magazine = currentMagazine(player);
+        String title = pending.containsKey(player.getUuid())
+                ? "Băng đang nạp (chưa link):" : "Băng trong cần:";
+        source.sendFeedback(() -> Text.literal(
+                magazine.isEmpty() ? "Băng đạn trống" : title), false);
+        for (int i = 0; i < magazine.size(); i++) {
+            NbtCompound shot = magazine.getCompound(i);
+            String line = (i + 1) + ". " + shot.getString("type") + "  " + shot.getInt("x")
+                    + " " + shot.getInt("y") + " " + shot.getInt("z");
+            source.sendFeedback(() -> Text.literal(line), false);
+        }
+        return magazine.size();
+    }
+
+    private int remove(ServerCommandSource source, int number)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        NbtList magazine = currentMagazine(source.getPlayerOrThrow());
+        if (number > magazine.size()) {
+            source.sendError(Text.literal("Không có dòng số " + number));
+            return 0;
+        }
+        magazine.remove(number - 1);
+        source.sendFeedback(() -> Text.literal("Đã xoá dòng " + number), false);
+        return 1;
+    }
+
+    private static void fireShot(ServerWorld world, ServerPlayerEntity player, NbtCompound shot) {
+        // Nuke trong băng đạn: toả ra ngay tại toạ độ, không rơi từ trời
+        String type = shot.getString("type").equals("nuke") ? "groundnuke" : shot.getString("type");
+        Strikes.fire(world, player, new Vec3d(shot.getInt("x") + 0.5,
+                shot.getInt("y"), shot.getInt("z") + 0.5), type);
+    }
+
+    private int list(ServerCommandSource source)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        show(source, "Chưa gắn vào cần:", pending.getOrDefault(player.getUuid(), new NbtList()));
+        NbtCompound nbt = player.getMainHandStack().getNbt();
+        if (nbt != null && nbt.contains(MAGAZINE)) {
+            show(source, "Trong cần đang cầm:",
+                    nbt.getList(MAGAZINE, NbtElement.COMPOUND_TYPE));
+        }
+        return 1;
+    }
+
+    private static void show(ServerCommandSource source, String title, NbtList shots) {
+        source.sendFeedback(() -> Text.literal(title + (shots.isEmpty() ? " (trống)" : "")), false);
+        for (int i = 0; i < shots.size(); i++) {
+            NbtCompound shot = shots.getCompound(i);
+            String line = (i + 1) + ". " + shot.getString("type") + "  " + shot.getInt("x")
+                    + " " + shot.getInt("y") + " " + shot.getInt("z");
+            source.sendFeedback(() -> Text.literal(line), false);
+        }
+    }
+
+    // number = 0: bắn hết danh sách; khác 0: bắn đúng dòng đó
+    private int fireList(ServerCommandSource source, int number)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        NbtList shots = pending.get(player.getUuid());
+        if (shots == null || shots.isEmpty() || number > shots.size()) {
+            source.sendError(Text.literal("Không có phát đó trong danh sách"));
+            return 0;
+        }
+        if (number > 0) {
+            fireShot(source.getWorld(), player, shots.getCompound(number - 1));
+            shots.remove(number - 1);
+        } else {
+            for (int i = 0; i < shots.size(); i++) {
+                fireShot(source.getWorld(), player, shots.getCompound(i));
+            }
+            shots.clear();
+        }
+        source.sendFeedback(() -> Text.literal("Đã bắn, còn " + shots.size()), false);
+        return 1;
+    }
+
+    private int clear(ServerCommandSource source)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        pending.remove(player.getUuid());
+        ItemStack rod = player.getMainHandStack();
         if (rod.getNbt() != null) {
             rod.getNbt().remove(MAGAZINE);
         }
