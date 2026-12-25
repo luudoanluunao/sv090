@@ -1,5 +1,6 @@
 package com.example.skystrike;
 
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -83,10 +84,34 @@ public class SkyStrike implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
                 dispatcher.register(literal("strike")
                         .requires(source -> source.hasPermissionLevel(2))
+                        // /strike give <loại> [so_luong] [true|false]  (true = dùng vô hạn)
                         .then(literal("give")
-                                .then(literal("nuke").executes(c -> give(c.getSource(), "nuke")))
-                                .then(literal("stab").executes(c -> give(c.getSource(), "stab")))
-                                .then(literal("cubic").executes(c -> give(c.getSource(), "cubic"))))
+                                .then(giveNode("nuke"))
+                                .then(giveNode("stab"))
+                                .then(giveNode("cubic")))
+                        .then(literal("setting")
+                                .executes(c -> showSettings(c.getSource()))
+                                .then(literal("rings").then(argument("n", IntegerArgumentType.integer(1, 15))
+                                        .executes(c -> {
+                                            Strikes.rings = IntegerArgumentType.getInteger(c, "n");
+                                            return showSettings(c.getSource());
+                                        })))
+                                .then(literal("size").then(argument("n", IntegerArgumentType.integer(10, 60))
+                                        .executes(c -> {
+                                            Strikes.size = IntegerArgumentType.getInteger(c, "n");
+                                            return showSettings(c.getSource());
+                                        })))
+                                .then(literal("tnt").then(argument("n", IntegerArgumentType.integer(10, 100))
+                                        .executes(c -> {
+                                            Strikes.percent = IntegerArgumentType.getInteger(c, "n");
+                                            return showSettings(c.getSource());
+                                        })))
+                                .then(literal("reset").executes(c -> {
+                                    Strikes.rings = 10;
+                                    Strikes.size = 51;
+                                    Strikes.percent = 100;
+                                    return showSettings(c.getSource());
+                                })))
                         .then(aim("nuke"))
                         .then(aim("stab"))
                         .then(aim("cubic"))));
@@ -202,18 +227,26 @@ public class SkyStrike implements ModInitializer {
                     player.sendMessage(Text.literal("Không thấy mục tiêu"), true);
                 } else {
                     lastUse.put(player.getUuid(), now);
-                    Strikes.fire(serverWorld, serverPlayer, hit.getPos(),
-                            stack.getNbt().getString(TAG));
-                    // Link chỉ dùng được 1 lần: gỡ ra, muốn bắn nữa thì link lại
-                    stack.getNbt().remove(TAG);
-                    String name = stack.getName().getString();
-                    if (name.equals("Nuke Shot") || name.equals("Stab Shot")
-                            || name.equals("Cubic Nuke")) {
-                        stack.removeCustomName();
+                    String type = stack.getNbt().getString(TAG);
+                    if (type.equals("cubic") && stack.getNbt().contains("CubicCount")) {
+                        type = "cubic:" + stack.getNbt().getInt("CubicCount")
+                                + ":" + stack.getNbt().getInt("CubicSize");
                     }
-                    // Tự thu phao để chỉ trừ đúng 4 độ bền, không cộng thêm phần của game
+                    Strikes.fire(serverWorld, serverPlayer, hit.getPos(), type);
                     player.fishHook.discard();
-                    stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
+                    // Cần "inf": giữ link và không trừ độ bền
+                    if (!stack.getNbt().getBoolean("Infinite")) {
+                        // Link chỉ dùng được 1 lần: gỡ ra, muốn bắn nữa thì link lại
+                        stack.getNbt().remove(TAG);
+                        stack.getNbt().remove("CubicCount");
+                        stack.getNbt().remove("CubicSize");
+                        String name = stack.getName().getString();
+                        if (name.equals("Nuke Shot") || name.equals("Stab Shot")
+                                || name.startsWith("Cubic Nuke")) {
+                            stack.removeCustomName();
+                        }
+                        stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
+                    }
                     return TypedActionResult.success(stack);
                 }
             }
@@ -305,6 +338,8 @@ public class SkyStrike implements ModInitializer {
                 String type = slot == 11 ? "nuke"
                         : slot == 13 ? "stasis" : slot == 14 ? "cubic" : "stab";
                 rod.getOrCreateNbt().putString(TAG, type);
+                rod.getOrCreateNbt().remove("CubicCount");
+                rod.getOrCreateNbt().remove("Infinite");
                 if (slot == 13) {
                     rod.getOrCreateNbt().putLong("StasisPos", plate.asLong());
                     rod.getOrCreateNbt().putString("StasisDim",
@@ -483,17 +518,44 @@ public class SkyStrike implements ModInitializer {
         return 1;
     }
 
-    private static int give(ServerCommandSource source, String type)
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> giveNode(
+            String type) {
+        return literal(type)
+                .executes(c -> give(c.getSource(), type, 1, false))
+                .then(argument("so_luong", IntegerArgumentType.integer(1, 36))
+                        .executes(c -> give(c.getSource(), type,
+                                IntegerArgumentType.getInteger(c, "so_luong"), false))
+                        .then(argument("inf", BoolArgumentType.bool())
+                                .executes(c -> give(c.getSource(), type,
+                                        IntegerArgumentType.getInteger(c, "so_luong"),
+                                        BoolArgumentType.getBool(c, "inf")))));
+    }
+
+    // so_luong là số cần câu
+    private static int give(ServerCommandSource source, String type, int amount, boolean infinite)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayerEntity player = source.getPlayerOrThrow();
-        giveRod(player, type);
+        for (int i = 0; i < amount; i++) {
+            giveRod(player, type, infinite);
+        }
+        return amount;
+    }
+
+    private static int showSettings(ServerCommandSource source) {
+        source.sendFeedback(() -> Text.literal("rings=" + Strikes.rings + "  size=" + Strikes.size
+                + "  tnt=" + Strikes.percent + "%"), false);
         return 1;
     }
 
     private static void giveRod(ServerPlayerEntity player, String type) {
+        giveRod(player, type, false);
+    }
+
+    private static void giveRod(ServerPlayerEntity player, String type, boolean infinite) {
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.getOrCreateNbt().putString(TAG, type);
-        rod.setCustomName(Text.literal(displayName(type)));
+        rod.getOrCreateNbt().putBoolean("Infinite", infinite);
+        rod.setCustomName(Text.literal(displayName(type) + (infinite ? " inf" : "")));
         if (!player.getInventory().insertStack(rod)) {
             player.dropItem(rod, false);
         }
