@@ -418,8 +418,7 @@ public class SkyStrike implements ModInitializer {
     }
 
     private static void fireShot(ServerWorld world, ServerPlayerEntity player, NbtCompound shot) {
-        // Nuke trong băng đạn: toả ra ngay tại toạ độ, không rơi từ trời
-        String type = shot.getString("type").equals("nuke") ? "groundnuke" : shot.getString("type");
+        String type = shot.getString("type");
         Strikes.fire(world, player, new Vec3d(shot.getInt("x") + 0.5,
                 shot.getInt("y"), shot.getInt("z") + 0.5), type);
     }
