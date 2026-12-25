@@ -215,7 +215,8 @@ final class Strikes {
         TASKS.add(() -> {
             falling.removeIf(tnt -> {
                 if (tnt.isOnGround()) {
-                    tnt.setFuse(1);
+                    tnt.setVelocity(Vec3d.ZERO); // đứng yên tại chỗ rơi
+                    tnt.setFuse(30); // chạm đất 1,5 giây sau mới nổ
                     return true;
                 }
                 return tnt.isRemoved();
@@ -276,7 +277,8 @@ final class Strikes {
             TASKS.add(() -> {
                 falling.removeIf(tnt -> {
                     if (tnt.isOnGround()) {
-                        tnt.setFuse(1);
+                        tnt.setVelocity(Vec3d.ZERO); // đứng yên tại chỗ rơi
+                        tnt.setFuse(30); // chạm đất 1,5 giây sau mới nổ
                         return true;
                     }
                     return tnt.isRemoved();
