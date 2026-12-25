@@ -161,6 +161,10 @@ final class Strikes {
             nuke(world, owner, target);
         } else if (type.equals("groundnuke")) {
             groundNuke(world, owner, target);
+        } else if (type.equals("rework")) {
+            rework(world, owner, target);
+        } else if (type.equals("cubic")) {
+            cubic(world, owner, target);
         } else if (type.equals("stab")) {
             stab(world, owner, target);
         }
@@ -202,7 +206,6 @@ final class Strikes {
                     double speed = radius / 41.2;
                     TntEntity tnt = spawn(world, owner, from,
                             new Vec3d(cos * speed, 0, sin * speed), 200);
-                    tnt.noClip = true; // rơi xuyên qua cây, mái nhà, đồi
                     falling.add(tnt);
                 } else {
                     world.createExplosion(null, target.x + cos * radius, target.y,
@@ -210,11 +213,10 @@ final class Strikes {
                 }
             }
         }
-        // Quả nào xuống tới độ cao mục tiêu thì nổ
+        // Quả nào chạm block thì nổ, không xuyên qua
         TASKS.add(() -> {
             falling.removeIf(tnt -> {
-                if (tnt.getY() <= target.y + 0.5) {
-                    tnt.setVelocity(Vec3d.ZERO);
+                if (tnt.isOnGround()) {
                     tnt.setFuse(1);
                     return true;
                 }
@@ -240,9 +242,66 @@ final class Strikes {
                 TntEntity tnt = spawn(world, owner, target,
                         new Vec3d(Math.cos(angle) * speed, 0, Math.sin(angle) * speed), 40);
                 tnt.setNoGravity(true);
-                tnt.noClip = true;
             }
         }
+    }
+
+    // Nuke Rework: 3 vòng đặc ở giữa, bên ngoài rải ngẫu nhiên kín vùng bán kính 55
+    private static void rework(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
+        List<TntEntity> falling = new ArrayList<>();
+        int[] counts = {60, 90, 120};
+        for (int ring = 0; ring < counts.length; ring++) {
+            for (int i = 0; i < counts[ring]; i++) {
+                scatter(world, owner, target, 6 + ring * 5,
+                        Math.PI * 2 * i / counts[ring], falling);
+            }
+        }
+        for (int i = 0; i < 450; i++) {
+            // căn bậc hai để các quả rải đều theo diện tích
+            double radius = Math.sqrt(20 * 20 + world.random.nextDouble() * (55 * 55 - 20 * 20));
+            scatter(world, owner, target, radius,
+                    world.random.nextDouble() * Math.PI * 2, falling);
+        }
+        TASKS.add(() -> {
+            falling.removeIf(tnt -> {
+                if (tnt.isOnGround()) {
+                    tnt.setFuse(1);
+                    return true;
+                }
+                return tnt.isRemoved();
+            });
+            return falling.isEmpty();
+        });
+    }
+
+    // Toả từ một điểm cao 72 block; TNT bay tới đúng bán kính khi xuống tới mục tiêu
+    private static void scatter(ServerWorld world, ServerPlayerEntity owner, Vec3d target,
+                                double radius, double angle, List<TntEntity> falling) {
+        double cos = Math.cos(angle);
+        double sin = Math.sin(angle);
+        if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
+            world.createExplosion(null, target.x + cos * radius, target.y,
+                    target.z + sin * radius, 4.0f, World.ExplosionSourceType.NONE);
+            return;
+        }
+        double speed = radius / 38.8;
+        falling.add(spawn(world, owner, target.add(0, 72, 0),
+                new Vec3d(cos * speed, 0, sin * speed), 200));
+    }
+
+    // Kiểu pháo cubicmetre: 1 quả giữa + 10 vòng, tất cả nổ cùng một lúc
+    private static void cubic(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
+        List<TntEntity> all = new ArrayList<>();
+        scatter(world, owner, target, 0, 0, all);
+        for (int ring = 0; ring < RING_COUNTS.length; ring++) {
+            int count = RING_COUNTS[ring];
+            for (int i = 0; i < count; i++) {
+                double offset = (world.random.nextDouble() - 0.5) * 3;
+                scatter(world, owner, target, 6 + ring * RING_GAP,
+                        Math.PI * 2 * (i + offset) / count, all);
+            }
+        }
+        all.forEach(tnt -> tnt.setFuse(74)); // 74 tick = thời gian rơi 72 block
     }
 
     // Cột TNT thật từ trên mặt đất xuống tới đáy, nổ cùng lúc
