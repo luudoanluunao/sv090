@@ -244,43 +244,45 @@ final class Strikes {
         }
     }
 
-    // Kiểu pháo cubicmetre: quả 1 rơi 1,5 giây, quả 2 lao xuống chạm vào thì bung ra
+    // Cubic: 1 quả TNT làm ngòi, nó nổ thì cả đống TNT bung ra và lao xuống
     private static void cubic(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
         if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
             burst(world, owner, target, target); // chế độ không phá block
             return;
         }
-        TntEntity core = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
+        TntEntity fuse = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
         int[] age = {0};
-        TntEntity[] second = {null};
         TASKS.add(() -> {
-            age[0]++;
-            if (age[0] == 30) {
-                // quả thứ hai hiện phía trên quả đầu và lao xuống
-                second[0] = spawn(world, owner, core.getPos().add(0, 7, 0),
-                        new Vec3d(0, -1.6, 0), 200);
-            }
-            if (age[0] < 40) {
+            if (++age[0] < 30) {
                 return false;
             }
-            Vec3d from = core.getPos();
-            core.discard();
-            second[0].discard();
-            // chớp nổ lúc bung, không phá gì
+            Vec3d from = fuse.getPos();
+            fuse.discard();
             world.createExplosion(null, from.x, from.y, from.z, 4.0f,
-                    World.ExplosionSourceType.NONE);
-            spawn(world, owner, from, Vec3d.ZERO, 76);
+                    World.ExplosionSourceType.NONE); // ngòi nổ, không phá gì
+
+            List<TntEntity> falling = new ArrayList<>();
+            falling.add(spawn(world, owner, from, new Vec3d(0, -3.0, 0), 80));
             for (int ring = 0; ring < RING_COUNTS.length; ring++) {
                 int count = RING_COUNTS[ring];
-                // bay 76 tick thì đi được vận tốc x 39.2 block
-                double speed = (6 + ring * RING_GAP) / 39.2;
+                double speed = (6 + ring * RING_GAP) / 23.3; // đủ bán kính sau khoảng 31 tick
                 for (int i = 0; i < count; i++) {
                     double offset = (world.random.nextDouble() - 0.5) * 3;
                     double angle = Math.PI * 2 * (i + offset) / count;
-                    spawn(world, owner, from,
-                            new Vec3d(Math.cos(angle) * speed, 0, Math.sin(angle) * speed), 76);
+                    falling.add(spawn(world, owner, from, new Vec3d(
+                            Math.cos(angle) * speed, -3.0, Math.sin(angle) * speed), 80));
                 }
             }
+            TASKS.add(() -> {
+                falling.removeIf(tnt -> {
+                    if (tnt.isOnGround()) {
+                        tnt.setFuse(1);
+                        return true;
+                    }
+                    return tnt.isRemoved();
+                });
+                return falling.isEmpty();
+            });
             return true;
         });
     }
