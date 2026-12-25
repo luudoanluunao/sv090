@@ -109,6 +109,8 @@ public class SkyStrike implements ModInitializer {
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "nuke")))
                                         .then(literal("stab").executes(c -> load(c.getSource(),
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "stab")))
+                                        .then(literal("ground").executes(c -> load(c.getSource(),
+                                                BlockPosArgumentType.getBlockPos(c, "pos"), "ground")))
                                         .then(literal("cubic").executes(c -> load(c.getSource(),
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "cubic")))))
                                 .then(literal("list").executes(c -> list(c.getSource())))
@@ -420,7 +422,9 @@ public class SkyStrike implements ModInitializer {
     private static void fireShot(ServerWorld world, ServerPlayerEntity player, NbtCompound shot) {
         String type = shot.getString("type");
         Strikes.fire(world, player, new Vec3d(shot.getInt("x") + 0.5,
-                shot.getInt("y"), shot.getInt("z") + 0.5), type);
+                shot.getInt("y"), shot.getInt("z") + 0.5),
+                // ground: TNT hiện ngay tại toạ độ rồi toả ra
+                type.equals("ground") ? "groundnuke" : type);
     }
 
     private int list(ServerCommandSource source)
