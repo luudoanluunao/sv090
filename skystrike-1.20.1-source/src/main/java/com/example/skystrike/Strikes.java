@@ -161,8 +161,6 @@ final class Strikes {
             nuke(world, owner, target);
         } else if (type.equals("groundnuke")) {
             groundNuke(world, owner, target);
-        } else if (type.equals("rework")) {
-            rework(world, owner, target);
         } else if (type.equals("cubic")) {
             cubic(world, owner, target);
         } else if (type.equals("stab")) {
@@ -246,59 +244,7 @@ final class Strikes {
         }
     }
 
-    // Nuke Rework theo ảnh: 2 vòng liền nét, 2 vòng đứt đoạn, bên ngoài là chấm rải thưa
-    private static void rework(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        List<TntEntity> falling = new ArrayList<>();
-        double[] radii = {6, 11, 17, 23};
-        int[] counts = {48, 80, 60, 56};
-        for (int ring = 0; ring < radii.length; ring++) {
-            for (int i = 0; i < counts[ring]; i++) {
-                double angle = Math.PI * 2 * i / counts[ring];
-                // hai vòng ngoài bỏ bớt từng đoạn để thành nét đứt
-                if (ring >= 2 && (i / 5) % 3 == 2) {
-                    continue;
-                }
-                scatter(world, owner, target, radii[ring], angle, falling);
-            }
-        }
-        // Vùng ngoài: mỗi vòng ít quả, lệch ngẫu nhiên cả góc lẫn bán kính
-        for (int ring = 0; ring < 7; ring++) {
-            double radius = 29 + ring * 5;
-            int count = 30 + ring * 3;
-            for (int i = 0; i < count; i++) {
-                double angle = Math.PI * 2 * (i + world.random.nextDouble()) / count;
-                scatter(world, owner, target,
-                        radius + (world.random.nextDouble() - 0.5) * 3, angle, falling);
-            }
-        }
-        TASKS.add(() -> {
-            falling.removeIf(tnt -> {
-                if (tnt.isOnGround()) {
-                    tnt.setFuse(1);
-                    return true;
-                }
-                return tnt.isRemoved();
-            });
-            return falling.isEmpty();
-        });
-    }
-
-    // Toả từ một điểm cao 72 block; TNT bay tới đúng bán kính khi xuống tới mục tiêu
-    private static void scatter(ServerWorld world, ServerPlayerEntity owner, Vec3d target,
-                                double radius, double angle, List<TntEntity> falling) {
-        double cos = Math.cos(angle);
-        double sin = Math.sin(angle);
-        if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
-            world.createExplosion(null, target.x + cos * radius, target.y,
-                    target.z + sin * radius, 4.0f, World.ExplosionSourceType.NONE);
-            return;
-        }
-        double speed = radius / 38.8;
-        falling.add(spawn(world, owner, target.add(0, 72, 0),
-                new Vec3d(cos * speed, 0, sin * speed), 200));
-    }
-
-    // Kiểu pháo cubicmetre: 1 quả TNT rơi 1,5 giây rồi bung ra, tất cả nổ cùng lúc
+    // Kiểu pháo cubicmetre: quả 1 rơi 1,5 giây, quả 2 lao xuống chạm vào thì bung ra
     private static void cubic(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
         if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
             burst(world, owner, target, target); // chế độ không phá block
@@ -306,22 +252,33 @@ final class Strikes {
         }
         TntEntity core = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
         int[] age = {0};
+        TntEntity[] second = {null};
         TASKS.add(() -> {
-            if (++age[0] < 30) {
+            age[0]++;
+            if (age[0] == 30) {
+                // quả thứ hai hiện phía trên quả đầu và lao xuống
+                second[0] = spawn(world, owner, core.getPos().add(0, 7, 0),
+                        new Vec3d(0, -1.6, 0), 200);
+            }
+            if (age[0] < 40) {
                 return false;
             }
             Vec3d from = core.getPos();
             core.discard();
-            spawn(world, owner, from, Vec3d.ZERO, 82);
+            second[0].discard();
+            // chớp nổ lúc bung, không phá gì
+            world.createExplosion(null, from.x, from.y, from.z, 4.0f,
+                    World.ExplosionSourceType.NONE);
+            spawn(world, owner, from, Vec3d.ZERO, 76);
             for (int ring = 0; ring < RING_COUNTS.length; ring++) {
                 int count = RING_COUNTS[ring];
-                // bay 82 tick thì đi được vận tốc x 40.45 block
-                double speed = (6 + ring * RING_GAP) / 40.45;
+                // bay 76 tick thì đi được vận tốc x 39.2 block
+                double speed = (6 + ring * RING_GAP) / 39.2;
                 for (int i = 0; i < count; i++) {
                     double offset = (world.random.nextDouble() - 0.5) * 3;
                     double angle = Math.PI * 2 * (i + offset) / count;
                     spawn(world, owner, from,
-                            new Vec3d(Math.cos(angle) * speed, 0, Math.sin(angle) * speed), 82);
+                            new Vec3d(Math.cos(angle) * speed, 0, Math.sin(angle) * speed), 76);
                 }
             }
             return true;
