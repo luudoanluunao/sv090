@@ -85,9 +85,13 @@ public class SkyStrike implements ModInitializer {
                         .requires(source -> source.hasPermissionLevel(2))
                         .then(literal("give")
                                 .then(literal("nuke").executes(c -> give(c.getSource(), "nuke")))
-                                .then(literal("stab").executes(c -> give(c.getSource(), "stab"))))
+                                .then(literal("stab").executes(c -> give(c.getSource(), "stab")))
+                                .then(literal("rework").executes(c -> give(c.getSource(), "rework")))
+                                .then(literal("cubic").executes(c -> give(c.getSource(), "cubic"))))
                         .then(aim("nuke"))
-                        .then(aim("stab"))));
+                        .then(aim("stab"))
+                        .then(aim("rework"))
+                        .then(aim("cubic"))));
 
         // /orbital strike magazine add <x> <y> <z> <nuke|stab>  và  ... magazine clear
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
@@ -95,18 +99,26 @@ public class SkyStrike implements ModInitializer {
                         .requires(source -> source.hasPermissionLevel(2))
                         .then(literal("strike")
                                 .then(literal("link").then(literal("magazine")
-                                        .executes(c -> linkMagazine(c.getSource()))))
+                                        .executes(c -> linkMagazine(c.getSource(), false))
+                                        .then(argument("number", IntegerArgumentType.integer(1))
+                                                .executes(c -> linkOne(c.getSource(),
+                                                        IntegerArgumentType.getInteger(c, "number"))))
+                                        .then(literal("multi")
+                                                .executes(c -> linkMagazine(c.getSource(), true)))))
                                 .then(literal("magazine")
                                 .then(literal("add").then(argument("pos", BlockPosArgumentType.blockPos())
                                         .then(literal("nuke").executes(c -> load(c.getSource(),
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "nuke")))
                                         .then(literal("stab").executes(c -> load(c.getSource(),
-                                                BlockPosArgumentType.getBlockPos(c, "pos"), "stab")))))
+                                                BlockPosArgumentType.getBlockPos(c, "pos"), "stab")))
+                                        .then(literal("rework").executes(c -> load(c.getSource(),
+                                                BlockPosArgumentType.getBlockPos(c, "pos"), "rework")))
+                                        .then(literal("cubic").executes(c -> load(c.getSource(),
+                                                BlockPosArgumentType.getBlockPos(c, "pos"), "cubic")))))
                                 .then(literal("list").executes(c -> list(c.getSource())))
                                 .then(literal("remove").then(argument("number", IntegerArgumentType.integer(1))
                                         .executes(c -> remove(c.getSource(),
                                                 IntegerArgumentType.getInteger(c, "number")))))
-                                .then(literal("list").executes(c -> list(c.getSource())))
                                 .then(literal("fire")
                                         .executes(c -> fireList(c.getSource(), 0))
                                         .then(argument("number", IntegerArgumentType.integer(1))
@@ -137,6 +149,18 @@ public class SkyStrike implements ModInitializer {
             // Cần có băng đạn: bắn mục tiêu đầu tiên rồi bỏ nó ra
             if (stack.getNbt() != null && stack.getNbt().contains(MAGAZINE)) {
                 NbtList magazine = stack.getNbt().getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
+                if (!magazine.isEmpty() && stack.getNbt().getBoolean("MagazineMulti")) {
+                    // Multi: một lần thu cần bắn hết
+                    for (int i = 0; i < magazine.size(); i++) {
+                        fireShot(serverWorld, serverPlayer, magazine.getCompound(i));
+                    }
+                    player.sendMessage(Text.literal("Đã bắn " + magazine.size() + " phát"), true);
+                    stack.getNbt().remove(MAGAZINE);
+                    stack.getNbt().remove("MagazineMulti");
+                    player.fishHook.discard();
+                    stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
+                    return TypedActionResult.success(stack);
+                }
                 if (!magazine.isEmpty()) {
                     NbtCompound shot = magazine.getCompound(0);
                     fireShot(serverWorld, serverPlayer, shot);
@@ -185,7 +209,8 @@ public class SkyStrike implements ModInitializer {
                     // Link chỉ dùng được 1 lần: gỡ ra, muốn bắn nữa thì link lại
                     stack.getNbt().remove(TAG);
                     String name = stack.getName().getString();
-                    if (name.equals("Nuke Shot") || name.equals("Stab Shot")) {
+                    if (name.equals("Nuke Shot") || name.equals("Stab Shot")
+                            || name.equals("Nuke Rework") || name.equals("Cubic Nuke")) {
                         stack.removeCustomName();
                     }
                     // Tự thu phao để chỉ trừ đúng 4 độ bền, không cộng thêm phần của game
@@ -222,6 +247,8 @@ public class SkyStrike implements ModInitializer {
         SimpleInventory items = new SimpleInventory(27);
         items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Lấy Nuke Shot")));
         items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Lấy Stab Shot")));
+        items.setStack(12, new ItemStack(Items.FIRE_CHARGE).setCustomName(Text.literal("Lấy Nuke Rework")));
+        items.setStack(14, new ItemStack(Items.TNT_MINECART).setCustomName(Text.literal("Lấy Cubic Nuke")));
         player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
                 (syncId, inventory, p) -> new GiveMenu(syncId, inventory, items),
                 Text.literal("Máy Orbital")));
@@ -234,9 +261,10 @@ public class SkyStrike implements ModInitializer {
 
         @Override
         public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
-            if ((slot == 11 || slot == 15) && player instanceof ServerPlayerEntity serverPlayer) {
+            if ((slot == 11 || slot == 12 || slot == 14 || slot == 15) && player instanceof ServerPlayerEntity serverPlayer) {
                 if (canUseMachine(serverPlayer)) {
-                    giveRod(serverPlayer, slot == 11 ? "nuke" : "stab");
+                    giveRod(serverPlayer, slot == 11 ? "nuke" : slot == 12 ? "rework"
+                            : slot == 14 ? "cubic" : "stab");
                 }
                 serverPlayer.closeHandledScreen();
             }
@@ -252,6 +280,8 @@ public class SkyStrike implements ModInitializer {
     private static void openMenu(ServerPlayerEntity player, Hand hand, BlockPos plate) {
         SimpleInventory items = new SimpleInventory(27);
         items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Nuke Shot")));
+        items.setStack(12, new ItemStack(Items.FIRE_CHARGE).setCustomName(Text.literal("Nuke Rework")));
+        items.setStack(14, new ItemStack(Items.TNT_MINECART).setCustomName(Text.literal("Cubic Nuke")));
         items.setStack(13, new ItemStack(Items.ENDER_PEARL).setCustomName(Text.literal("Stasis")));
         items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Stab Shot")));
         player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
@@ -274,9 +304,10 @@ public class SkyStrike implements ModInitializer {
         @Override
         public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
             ItemStack rod = player.getStackInHand(hand);
-            if ((slot == 11 || slot == 13 || slot == 15) && rod.isOf(Items.FISHING_ROD)
+            if ((slot >= 11 && slot <= 15) && rod.isOf(Items.FISHING_ROD)
                     && player instanceof ServerPlayerEntity serverPlayer) {
-                String type = slot == 11 ? "nuke" : slot == 13 ? "stasis" : "stab";
+                String type = slot == 11 ? "nuke" : slot == 12 ? "rework"
+                        : slot == 13 ? "stasis" : slot == 14 ? "cubic" : "stab";
                 rod.getOrCreateNbt().putString(TAG, type);
                 if (slot == 13) {
                     rod.getOrCreateNbt().putLong("StasisPos", plate.asLong());
@@ -326,7 +357,36 @@ public class SkyStrike implements ModInitializer {
         return 1;
     }
 
-    private int linkMagazine(ServerCommandSource source)
+    // Gắn đúng một dòng trong danh sách vào cần đang cầm
+    private int linkOne(ServerCommandSource source, int number)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayerEntity player = source.getPlayerOrThrow();
+        ItemStack rod = player.getMainHandStack();
+        NbtList loaded = pending.get(player.getUuid());
+        if (!rod.isOf(Items.FISHING_ROD) || loaded == null || number > loaded.size()) {
+            source.sendError(Text.literal("Cầm cần câu và chọn số có trong list"));
+            return 0;
+        }
+        NbtList one = new NbtList();
+        one.add(loaded.getCompound(number - 1).copy());
+        loaded.remove(number - 1);
+        rod.getOrCreateNbt().put(MAGAZINE, one);
+        rod.getOrCreateNbt().putBoolean("MagazineMulti", false);
+        source.sendFeedback(() -> Text.literal("Đã gắn dòng " + number + " vào cần"), false);
+        return 1;
+    }
+
+    private static String displayName(String type) {
+        return switch (type) {
+            case "nuke" -> "Nuke Shot";
+            case "stab" -> "Stab Shot";
+            case "rework" -> "Nuke Rework";
+            case "cubic" -> "Cubic Nuke";
+            default -> type;
+        };
+    }
+
+    private int linkMagazine(ServerCommandSource source, boolean multi)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayerEntity player = source.getPlayerOrThrow();
         ItemStack rod = player.getMainHandStack();
@@ -336,6 +396,7 @@ public class SkyStrike implements ModInitializer {
             return 0;
         }
         rod.getOrCreateNbt().put(MAGAZINE, loaded);
+        rod.getOrCreateNbt().putBoolean("MagazineMulti", multi);
         pending.remove(player.getUuid());
         source.sendFeedback(() -> Text.literal("Đã gắn " + loaded.size() + " phát vào cần"), false);
         return 1;
@@ -349,23 +410,6 @@ public class SkyStrike implements ModInitializer {
         }
         NbtCompound nbt = player.getMainHandStack().getNbt();
         return nbt == null ? new NbtList() : nbt.getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
-    }
-
-    private int list(ServerCommandSource source)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        NbtList magazine = currentMagazine(player);
-        String title = pending.containsKey(player.getUuid())
-                ? "Băng đang nạp (chưa link):" : "Băng trong cần:";
-        source.sendFeedback(() -> Text.literal(
-                magazine.isEmpty() ? "Băng đạn trống" : title), false);
-        for (int i = 0; i < magazine.size(); i++) {
-            NbtCompound shot = magazine.getCompound(i);
-            String line = (i + 1) + ". " + shot.getString("type") + "  " + shot.getInt("x")
-                    + " " + shot.getInt("y") + " " + shot.getInt("z");
-            source.sendFeedback(() -> Text.literal(line), false);
-        }
-        return magazine.size();
     }
 
     private int remove(ServerCommandSource source, int number)
@@ -453,7 +497,7 @@ public class SkyStrike implements ModInitializer {
     private static void giveRod(ServerPlayerEntity player, String type) {
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.getOrCreateNbt().putString(TAG, type);
-        rod.setCustomName(Text.literal(type.equals("nuke") ? "Nuke Shot" : "Stab Shot"));
+        rod.setCustomName(Text.literal(displayName(type)));
         if (!player.getInventory().insertStack(rod)) {
             player.dropItem(rod, false);
         }
