@@ -279,22 +279,22 @@ final class Strikes {
                     World.ExplosionSourceType.NONE); // ngòi nổ, không phá gì
 
             List<TntEntity> falling = new ArrayList<>();
-            falling.add(spawn(world, owner, from, new Vec3d(0, -3.0, 0), 80));
+            falling.add(spawn(world, owner, from, new Vec3d(0, -3.9, 0), 80));
             for (int ring = 0; ring < RING_COUNTS.length; ring++) {
                 int count = RING_COUNTS[ring];
-                double speed = (6 + ring * RING_GAP) / 23.3; // đủ bán kính sau khoảng 31 tick
+                double speed = (6 + ring * RING_GAP) / 19.2; // đủ bán kính sau khoảng 24 tick
                 for (int i = 0; i < count; i++) {
                     double offset = (world.random.nextDouble() - 0.5) * 3;
                     double angle = Math.PI * 2 * (i + offset) / count;
                     falling.add(spawn(world, owner, from, new Vec3d(
-                            Math.cos(angle) * speed, -3.0, Math.sin(angle) * speed), 80));
+                            Math.cos(angle) * speed, -3.9, Math.sin(angle) * speed), 80));
                 }
             }
             TASKS.add(() -> {
                 falling.removeIf(tnt -> {
                     if (tnt.isOnGround()) {
                         tnt.setVelocity(Vec3d.ZERO); // đứng yên tại chỗ rơi
-                        tnt.setFuse(30); // chạm đất 1,5 giây sau mới nổ
+                        tnt.setFuse(10); // chạm đất 0,5 giây sau thì nổ
                         return true;
                     }
                     return tnt.isRemoved();
