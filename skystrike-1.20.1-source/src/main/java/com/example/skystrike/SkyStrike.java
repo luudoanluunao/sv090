@@ -86,11 +86,9 @@ public class SkyStrike implements ModInitializer {
                         .then(literal("give")
                                 .then(literal("nuke").executes(c -> give(c.getSource(), "nuke")))
                                 .then(literal("stab").executes(c -> give(c.getSource(), "stab")))
-                                .then(literal("rework").executes(c -> give(c.getSource(), "rework")))
                                 .then(literal("cubic").executes(c -> give(c.getSource(), "cubic"))))
                         .then(aim("nuke"))
                         .then(aim("stab"))
-                        .then(aim("rework"))
                         .then(aim("cubic"))));
 
         // /orbital strike magazine add <x> <y> <z> <nuke|stab>  và  ... magazine clear
@@ -111,8 +109,6 @@ public class SkyStrike implements ModInitializer {
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "nuke")))
                                         .then(literal("stab").executes(c -> load(c.getSource(),
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "stab")))
-                                        .then(literal("rework").executes(c -> load(c.getSource(),
-                                                BlockPosArgumentType.getBlockPos(c, "pos"), "rework")))
                                         .then(literal("cubic").executes(c -> load(c.getSource(),
                                                 BlockPosArgumentType.getBlockPos(c, "pos"), "cubic")))))
                                 .then(literal("list").executes(c -> list(c.getSource())))
@@ -210,7 +206,7 @@ public class SkyStrike implements ModInitializer {
                     stack.getNbt().remove(TAG);
                     String name = stack.getName().getString();
                     if (name.equals("Nuke Shot") || name.equals("Stab Shot")
-                            || name.equals("Nuke Rework") || name.equals("Cubic Nuke")) {
+                            || name.equals("Cubic Nuke")) {
                         stack.removeCustomName();
                     }
                     // Tự thu phao để chỉ trừ đúng 4 độ bền, không cộng thêm phần của game
@@ -247,7 +243,6 @@ public class SkyStrike implements ModInitializer {
         SimpleInventory items = new SimpleInventory(27);
         items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Lấy Nuke Shot")));
         items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Lấy Stab Shot")));
-        items.setStack(12, new ItemStack(Items.FIRE_CHARGE).setCustomName(Text.literal("Lấy Nuke Rework")));
         items.setStack(14, new ItemStack(Items.TNT_MINECART).setCustomName(Text.literal("Lấy Cubic Nuke")));
         player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
                 (syncId, inventory, p) -> new GiveMenu(syncId, inventory, items),
@@ -261,9 +256,9 @@ public class SkyStrike implements ModInitializer {
 
         @Override
         public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
-            if ((slot == 11 || slot == 12 || slot == 14 || slot == 15) && player instanceof ServerPlayerEntity serverPlayer) {
+            if ((slot == 11 || slot == 14 || slot == 15) && player instanceof ServerPlayerEntity serverPlayer) {
                 if (canUseMachine(serverPlayer)) {
-                    giveRod(serverPlayer, slot == 11 ? "nuke" : slot == 12 ? "rework"
+                    giveRod(serverPlayer, slot == 11 ? "nuke"
                             : slot == 14 ? "cubic" : "stab");
                 }
                 serverPlayer.closeHandledScreen();
@@ -280,7 +275,6 @@ public class SkyStrike implements ModInitializer {
     private static void openMenu(ServerPlayerEntity player, Hand hand, BlockPos plate) {
         SimpleInventory items = new SimpleInventory(27);
         items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Nuke Shot")));
-        items.setStack(12, new ItemStack(Items.FIRE_CHARGE).setCustomName(Text.literal("Nuke Rework")));
         items.setStack(14, new ItemStack(Items.TNT_MINECART).setCustomName(Text.literal("Cubic Nuke")));
         items.setStack(13, new ItemStack(Items.ENDER_PEARL).setCustomName(Text.literal("Stasis")));
         items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Stab Shot")));
@@ -304,9 +298,9 @@ public class SkyStrike implements ModInitializer {
         @Override
         public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
             ItemStack rod = player.getStackInHand(hand);
-            if ((slot >= 11 && slot <= 15) && rod.isOf(Items.FISHING_ROD)
+            if ((slot == 11 || (slot >= 13 && slot <= 15)) && rod.isOf(Items.FISHING_ROD)
                     && player instanceof ServerPlayerEntity serverPlayer) {
-                String type = slot == 11 ? "nuke" : slot == 12 ? "rework"
+                String type = slot == 11 ? "nuke"
                         : slot == 13 ? "stasis" : slot == 14 ? "cubic" : "stab";
                 rod.getOrCreateNbt().putString(TAG, type);
                 if (slot == 13) {
@@ -380,7 +374,6 @@ public class SkyStrike implements ModInitializer {
         return switch (type) {
             case "nuke" -> "Nuke Shot";
             case "stab" -> "Stab Shot";
-            case "rework" -> "Nuke Rework";
             case "cubic" -> "Cubic Nuke";
             default -> type;
         };
