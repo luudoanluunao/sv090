@@ -246,21 +246,30 @@ final class Strikes {
         }
     }
 
-    // Nuke Rework: 3 vòng đặc ở giữa, bên ngoài rải ngẫu nhiên kín vùng bán kính 55
+    // Nuke Rework theo ảnh: 2 vòng liền nét, 2 vòng đứt đoạn, bên ngoài là chấm rải thưa
     private static void rework(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
         List<TntEntity> falling = new ArrayList<>();
-        int[] counts = {60, 90, 120};
-        for (int ring = 0; ring < counts.length; ring++) {
+        double[] radii = {6, 11, 17, 23};
+        int[] counts = {48, 80, 60, 56};
+        for (int ring = 0; ring < radii.length; ring++) {
             for (int i = 0; i < counts[ring]; i++) {
-                scatter(world, owner, target, 6 + ring * 5,
-                        Math.PI * 2 * i / counts[ring], falling);
+                double angle = Math.PI * 2 * i / counts[ring];
+                // hai vòng ngoài bỏ bớt từng đoạn để thành nét đứt
+                if (ring >= 2 && (i / 5) % 3 == 2) {
+                    continue;
+                }
+                scatter(world, owner, target, radii[ring], angle, falling);
             }
         }
-        for (int i = 0; i < 450; i++) {
-            // căn bậc hai để các quả rải đều theo diện tích
-            double radius = Math.sqrt(20 * 20 + world.random.nextDouble() * (55 * 55 - 20 * 20));
-            scatter(world, owner, target, radius,
-                    world.random.nextDouble() * Math.PI * 2, falling);
+        // Vùng ngoài: mỗi vòng ít quả, lệch ngẫu nhiên cả góc lẫn bán kính
+        for (int ring = 0; ring < 7; ring++) {
+            double radius = 29 + ring * 5;
+            int count = 30 + ring * 3;
+            for (int i = 0; i < count; i++) {
+                double angle = Math.PI * 2 * (i + world.random.nextDouble()) / count;
+                scatter(world, owner, target,
+                        radius + (world.random.nextDouble() - 0.5) * 3, angle, falling);
+            }
         }
         TASKS.add(() -> {
             falling.removeIf(tnt -> {
@@ -289,19 +298,34 @@ final class Strikes {
                 new Vec3d(cos * speed, 0, sin * speed), 200));
     }
 
-    // Kiểu pháo cubicmetre: 1 quả giữa + 10 vòng, tất cả nổ cùng một lúc
+    // Kiểu pháo cubicmetre: 1 quả TNT rơi 1,5 giây rồi bung ra, tất cả nổ cùng lúc
     private static void cubic(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
-        List<TntEntity> all = new ArrayList<>();
-        scatter(world, owner, target, 0, 0, all);
-        for (int ring = 0; ring < RING_COUNTS.length; ring++) {
-            int count = RING_COUNTS[ring];
-            for (int i = 0; i < count; i++) {
-                double offset = (world.random.nextDouble() - 0.5) * 3;
-                scatter(world, owner, target, 6 + ring * RING_GAP,
-                        Math.PI * 2 * (i + offset) / count, all);
-            }
+        if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
+            burst(world, owner, target, target); // chế độ không phá block
+            return;
         }
-        all.forEach(tnt -> tnt.setFuse(74)); // 74 tick = thời gian rơi 72 block
+        TntEntity core = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
+        int[] age = {0};
+        TASKS.add(() -> {
+            if (++age[0] < 30) {
+                return false;
+            }
+            Vec3d from = core.getPos();
+            core.discard();
+            spawn(world, owner, from, Vec3d.ZERO, 82);
+            for (int ring = 0; ring < RING_COUNTS.length; ring++) {
+                int count = RING_COUNTS[ring];
+                // bay 82 tick thì đi được vận tốc x 40.45 block
+                double speed = (6 + ring * RING_GAP) / 40.45;
+                for (int i = 0; i < count; i++) {
+                    double offset = (world.random.nextDouble() - 0.5) * 3;
+                    double angle = Math.PI * 2 * (i + offset) / count;
+                    spawn(world, owner, from,
+                            new Vec3d(Math.cos(angle) * speed, 0, Math.sin(angle) * speed), 82);
+                }
+            }
+            return true;
+        });
     }
 
     // Cột TNT thật từ trên mặt đất xuống tới đáy, nổ cùng lúc
