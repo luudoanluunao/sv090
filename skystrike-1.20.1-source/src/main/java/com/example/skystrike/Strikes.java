@@ -232,15 +232,15 @@ final class Strikes {
             return;
         }
         List<TntEntity> falling = new ArrayList<>();
-        falling.add(spawn(world, owner, target, new Vec3d(0, 1.0, 0), 200));
+        falling.add(spawn(world, owner, target, new Vec3d(0, 0.45, 0), 200));
         for (int ring = 0; ring < RING_COUNTS.length; ring++) {
             int count = RING_COUNTS[ring];
-            double speed = (6 + ring * RING_GAP) / 28.6; // bay khoảng 42 tick thì chạm đất
+            double speed = (6 + ring * RING_GAP) / 16.6; // bay khoảng 20 tick thì chạm đất
             for (int i = 0; i < count; i++) {
                 double offset = (world.random.nextDouble() - 0.5) * 3;
                 double angle = Math.PI * 2 * (i + offset) / count;
                 falling.add(spawn(world, owner, target, new Vec3d(
-                        Math.cos(angle) * speed, 1.0, Math.sin(angle) * speed), 200));
+                        Math.cos(angle) * speed, 0.45, Math.sin(angle) * speed), 200));
             }
         }
         int[] age = {0};
