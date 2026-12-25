@@ -225,24 +225,40 @@ final class Strikes {
         });
     }
 
-    // TNT hiện ngay tại toạ độ rồi bay ngang toả thành các vòng, sau 2 giây thì nổ
+    // TNT hiện ngay dưới chân, bung vọt lên và toả ra, rơi xuống đất rồi mới nổ
     private static void groundNuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
         if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
             burst(world, owner, target, target); // chế độ không phá block
             return;
         }
-        spawn(world, owner, target, Vec3d.ZERO, 40).setNoGravity(true);
+        List<TntEntity> falling = new ArrayList<>();
+        falling.add(spawn(world, owner, target, new Vec3d(0, 1.0, 0), 200));
         for (int ring = 0; ring < RING_COUNTS.length; ring++) {
             int count = RING_COUNTS[ring];
-            double speed = (6 + ring * RING_GAP) / 27.7; // bay đủ bán kính sau 40 tick
+            double speed = (6 + ring * RING_GAP) / 28.6; // bay khoảng 42 tick thì chạm đất
             for (int i = 0; i < count; i++) {
                 double offset = (world.random.nextDouble() - 0.5) * 3;
                 double angle = Math.PI * 2 * (i + offset) / count;
-                TntEntity tnt = spawn(world, owner, target,
-                        new Vec3d(Math.cos(angle) * speed, 0, Math.sin(angle) * speed), 40);
-                tnt.setNoGravity(true);
+                falling.add(spawn(world, owner, target, new Vec3d(
+                        Math.cos(angle) * speed, 1.0, Math.sin(angle) * speed), 200));
             }
         }
+        int[] age = {0};
+        TASKS.add(() -> {
+            // bỏ qua vài tick đầu, lúc TNT chưa kịp rời mặt đất
+            if (++age[0] < 5) {
+                return false;
+            }
+            falling.removeIf(tnt -> {
+                if (tnt.isOnGround()) {
+                    tnt.setVelocity(Vec3d.ZERO);
+                    tnt.setFuse(20); // chạm đất 1 giây sau thì nổ
+                    return true;
+                }
+                return tnt.isRemoved();
+            });
+            return falling.isEmpty();
+        });
     }
 
     // Cubic: 1 quả TNT làm ngòi, nó nổ thì cả đống TNT bung ra và lao xuống
