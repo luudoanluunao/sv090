@@ -1,563 +1,365 @@
 package com.example.skystrike;
 
-import com.mojang.brigadier.arguments.BoolArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.event.player.UseItemCallback;
-import net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory;
-import net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry;
-import net.minecraft.block.Blocks;
-import net.minecraft.registry.RegistryKey;
-import net.minecraft.registry.RegistryKeys;
-import net.minecraft.util.Identifier;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.command.argument.BlockPosArgumentType;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.TrapdoorBlock;
+import net.minecraft.state.property.Properties;
+import net.minecraft.entity.TntEntity;
+import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.nbt.NbtCompound;
-import net.minecraft.nbt.NbtElement;
-import net.minecraft.nbt.NbtList;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.registry.tag.BlockTags;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.inventory.Inventory;
-import net.minecraft.inventory.SimpleInventory;
-import net.minecraft.screen.GenericContainerScreenHandler;
-import net.minecraft.screen.ScreenHandlerType;
-import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
-import net.minecraft.screen.slot.SlotActionType;
-import net.minecraft.util.Hand;
+import net.minecraft.util.math.Box;
+import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.text.Text;
-import net.minecraft.util.TypedActionResult;
-import net.minecraft.world.GameRules;
+import net.minecraft.sound.SoundCategory;
+import net.minecraft.sound.SoundEvents;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.Heightmap;
+import net.minecraft.world.World;
 
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.Map;
-import java.util.UUID;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BooleanSupplier;
 
-import static net.minecraft.server.command.CommandManager.argument;
-import static net.minecraft.server.command.CommandManager.literal;
+final class Strikes {
+    // số TNT của từng vòng, từ trong ra ngoài
+    private static final int[] RING_COUNTS = {24, 48, 56, 52, 65, 78, 90, 103, 116, 128};
+    private static final double RING_GAP = 5.0;   // khoảng cách giữa các vòng
+    private static final int BURST_AFTER = 20;    // tick trước khi quả lõi bung ra
 
-public class SkyStrike implements ModInitializer {
-    private static final String TAG = "StrikeType";
-    private static final String MAGAZINE = "Magazine";
-    private static final long COOLDOWN_MS = 0;
-    private final Map<UUID, Long> lastUse = new HashMap<>();
+    // Chỉnh bằng /strike setting (về mặc định khi tắt game)
+    static int rings = 10;    // số vòng, 1-15
+    static int size = 51;     // bán kính khi để 10 vòng, 10-60
+    static int percent = 100; // lượng TNT mỗi vòng, 10-100
 
-    public static GameRules.Key<GameRules.BooleanRule> BLOCK_DAMAGE;
+    static int durability = 4; // độ bền của cần Orbital, 1-64; mỗi phát trừ 4
 
-    public static GameRules.Key<GameRules.BooleanRule> EVERYONE;
-    private final Set<UUID> standing = new HashSet<>();
+    private static int count(int ring) {
+        int base = ring < RING_COUNTS.length ? RING_COUNTS[ring] : 100;
+        return Math.max(4, base * percent / 100);
+    }
 
-    @Override
-    public void onInitialize() {
-        // false: chỉ OP được lấy và dùng. true: ai cũng được
-        EVERYONE = GameRuleRegistry.register("skystrikeEveryone",
-                GameRules.Category.MISC, GameRuleFactory.createBooleanRule(false));
+    private static double radius(int ring) {
+        return (6 + ring * RING_GAP) * size / 51.0;
+    }
 
-        // Bước lên máy thì menu tự hiện, chỉ 1 lần cho tới khi bước ra
+    // Vòng thứ 11 trở đi: xê dịch cả bán kính để TNT rải rời rạc
+    private static double jitter(ServerWorld world, int ring) {
+        if (ring < RING_COUNTS.length) {
+            return 1;
+        }
+        return 1 + (world.random.nextDouble() - 0.5) * 10 / (6 + ring * RING_GAP);
+    }
+
+    // Mỗi việc chạy 1 lần mỗi tick, trả về true khi đã xong
+    private static final List<BooleanSupplier> TASKS = new ArrayList<>();
+
+    private static final List<Runnable> RELEASES = new ArrayList<>();
+
+    static {
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            RELEASES.forEach(Runnable::run);
+            RELEASES.clear();
+        });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-                boolean onMachine = player.getServerWorld()
-                        .getBlockState(player.getBlockPos().down()).isOf(Blocks.LODESTONE);
-                if (!onMachine) {
-                    standing.remove(player.getUuid());
-                } else if (allowed(player)
-                        && player.currentScreenHandler == player.playerScreenHandler
-                        && standing.add(player.getUuid())) {
-                    openGiveMenu(player);
+            for (BooleanSupplier task : new ArrayList<>(TASKS)) {
+                if (task.getAsBoolean()) {
+                    TASKS.remove(task);
                 }
             }
         });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> TASKS.clear());
+    }
 
-        BLOCK_DAMAGE = GameRuleRegistry.register("skystrikeBlockDamage",
-                GameRules.Category.MISC, GameRuleFactory.createBooleanRule(true));
-
-        CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
-                dispatcher.register(literal("strike")
-                        .requires(source -> source.hasPermissionLevel(2))
-                        // /strike give <loại> [so_luong] [true|false]  (true = dùng vô hạn)
-                        .then(literal("give")
-                                .then(giveNode("nuke"))
-                                .then(giveNode("stab"))
-                                .then(giveNode("cubic")))
-                        .then(literal("setting")
-                                .executes(c -> showSettings(c.getSource()))
-                                .then(literal("rings").then(argument("n", IntegerArgumentType.integer(1, 15))
-                                        .executes(c -> {
-                                            Strikes.rings = IntegerArgumentType.getInteger(c, "n");
-                                            return showSettings(c.getSource());
-                                        })))
-                                .then(literal("size").then(argument("n", IntegerArgumentType.integer(10, 60))
-                                        .executes(c -> {
-                                            Strikes.size = IntegerArgumentType.getInteger(c, "n");
-                                            return showSettings(c.getSource());
-                                        })))
-                                .then(literal("tnt").then(argument("n", IntegerArgumentType.integer(10, 100))
-                                        .executes(c -> {
-                                            Strikes.percent = IntegerArgumentType.getInteger(c, "n");
-                                            return showSettings(c.getSource());
-                                        })))
-                                .then(literal("reset").executes(c -> {
-                                    Strikes.rings = 10;
-                                    Strikes.size = 51;
-                                    Strikes.percent = 100;
-                                    return showSettings(c.getSource());
-                                })))
-                        .then(aim("nuke"))
-                        .then(aim("stab"))
-                        .then(aim("cubic"))));
-
-        // /orbital strike magazine add <x> <y> <z> <nuke|stab>  và  ... magazine clear
-        CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
-                dispatcher.register(literal("orbital")
-                        .requires(source -> source.hasPermissionLevel(2))
-                        .then(literal("strike")
-                                .then(literal("link").then(literal("magazine")
-                                        .executes(c -> linkMagazine(c.getSource(), false))
-                                        .then(argument("number", IntegerArgumentType.integer(1))
-                                                .executes(c -> linkOne(c.getSource(),
-                                                        IntegerArgumentType.getInteger(c, "number"))))
-                                        .then(literal("multi")
-                                                .executes(c -> linkMagazine(c.getSource(), true)))))
-                                .then(literal("magazine")
-                                .then(literal("add").then(argument("pos", BlockPosArgumentType.blockPos())
-                                        .then(literal("nuke").executes(c -> load(c.getSource(),
-                                                BlockPosArgumentType.getBlockPos(c, "pos"), "nuke")))
-                                        .then(literal("stab").executes(c -> load(c.getSource(),
-                                                BlockPosArgumentType.getBlockPos(c, "pos"), "stab")))
-                                        .then(literal("ground").executes(c -> load(c.getSource(),
-                                                BlockPosArgumentType.getBlockPos(c, "pos"), "ground")))
-                                        .then(literal("cubic").executes(c -> load(c.getSource(),
-                                                BlockPosArgumentType.getBlockPos(c, "pos"), "cubic")))))
-                                .then(literal("list").executes(c -> list(c.getSource())))
-                                .then(literal("remove").then(argument("number", IntegerArgumentType.integer(1))
-                                        .executes(c -> remove(c.getSource(),
-                                                IntegerArgumentType.getInteger(c, "number")))))
-                                .then(literal("fire")
-                                        .executes(c -> fireList(c.getSource(), 0))
-                                        .then(argument("number", IntegerArgumentType.integer(1))
-                                                .executes(c -> fireList(c.getSource(),
-                                                        IntegerArgumentType.getInteger(c, "number")))))
-                                .then(literal("clear").executes(c -> clear(c.getSource())))))));
-
-        UseItemCallback.EVENT.register((player, world, hand) -> {
-            ItemStack stack = player.getStackInHand(hand);
-            // fishHook != null nghĩa là người chơi đang thu cần
-            if (!(world instanceof ServerWorld serverWorld)
-                    || !(player instanceof ServerPlayerEntity serverPlayer)
-                    || !stack.isOf(Items.FISHING_ROD)
-                    || player.fishHook == null
-                    || !allowed(serverPlayer)) {
-                return TypedActionResult.pass(stack);
-            }
-
-            // Phao đang chạm tấm áp lực gỗ: không bao giờ bắn
-            if (serverWorld.getBlockState(player.fishHook.getBlockPos())
-                    .isIn(BlockTags.WOODEN_PRESSURE_PLATES)) {
-                // Chỉ mở menu khi giữ Shift. Bình thường để phao kích hoạt máy (stasis chamber)
-                if (serverPlayer.isSneaking()) {
-                    openMenu(serverPlayer, hand, player.fishHook.getBlockPos().toImmutable());
-                }
-                return TypedActionResult.pass(stack);
-            }
-            // Cần có băng đạn: bắn mục tiêu đầu tiên rồi bỏ nó ra
-            if (stack.getNbt() != null && stack.getNbt().contains(MAGAZINE)) {
-                NbtList magazine = stack.getNbt().getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
-                if (!magazine.isEmpty() && stack.getNbt().getBoolean("MagazineMulti")) {
-                    // Multi: một lần thu cần bắn hết
-                    for (int i = 0; i < magazine.size(); i++) {
-                        fireShot(serverWorld, serverPlayer, magazine.getCompound(i));
-                    }
-                    player.sendMessage(Text.literal("Đã bắn " + magazine.size() + " phát"), true);
-                    stack.getNbt().remove(MAGAZINE);
-                    stack.getNbt().remove("MagazineMulti");
-                    player.fishHook.discard();
-                    stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
-                    return TypedActionResult.success(stack);
-                }
-                if (!magazine.isEmpty()) {
-                    NbtCompound shot = magazine.getCompound(0);
-                    fireShot(serverWorld, serverPlayer, shot);
-                    magazine.remove(0);
-                    player.sendMessage(Text.literal("Đã bắn, còn " + magazine.size()), true);
-                    if (magazine.isEmpty()) {
-                        stack.getNbt().remove(MAGAZINE);
-                    }
-                    player.fishHook.discard();
-                    stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
-                    return TypedActionResult.success(stack);
+    // Giữ tải khu vực mục tiêu, bắn, rồi trả lại sau 30 giây
+    static void fire(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
+        // Luôn giữ tải khu vực để TNT vòng ngoài không đứng im; chỉ bắn xa mới phải đợi
+        boolean near = Math.hypot(target.x - owner.getX(), target.z - owner.getZ()) < 64;
+        int delay = near ? 1 : 40;
+        int cx = ((int) Math.floor(target.x)) >> 4;
+        int cz = ((int) Math.floor(target.z)) >> 4;
+        List<int[]> forced = new ArrayList<>();
+        int reach = Math.max(3, (int) (radius(rings - 1) + 8) / 16 + 1);
+        for (int dx = -reach; dx <= reach; dx++) {
+            for (int dz = -reach; dz <= reach; dz++) {
+                if (world.setChunkForced(cx + dx, cz + dz, true)) {
+                    forced.add(new int[] {cx + dx, cz + dz});
                 }
             }
-
-            if (stack.getNbt() == null || !stack.getNbt().contains(TAG)) {
-                return TypedActionResult.pass(stack);
+        }
+        Runnable release = () -> forced.forEach(c -> world.setChunkForced(c[0], c[1], false));
+        RELEASES.add(release);
+        int[] age = {0};
+        TASKS.add(() -> {
+            age[0]++;
+            if (age[0] == delay) {
+                call(world, owner, target, type);
             }
-
-            if (stack.getNbt().getString(TAG).equals("stasis")) {
-                ServerWorld chamberWorld = serverWorld.getServer().getWorld(RegistryKey.of(
-                        RegistryKeys.WORLD,
-                        new Identifier(stack.getNbt().getString("StasisDim"))));
-                if (chamberWorld == null) {
-                    player.sendMessage(Text.literal("Không tìm thấy chiều của buồng"), true);
-                    return TypedActionResult.pass(stack);
-                }
-                Strikes.pressPlate(chamberWorld, serverPlayer,
-                        BlockPos.fromLong(stack.getNbt().getLong("StasisPos")));
-                player.sendMessage(Text.literal("Đang kích hoạt buồng stasis..."), true);
-                player.fishHook.discard();
-                return TypedActionResult.success(stack);
+            if (age[0] < 600) {
+                return false;
             }
-
-            long now = System.currentTimeMillis();
-            long wait = COOLDOWN_MS - (now - lastUse.getOrDefault(player.getUuid(), 0L));
-            if (wait > 0) {
-                player.sendMessage(Text.literal("Chờ " + (wait / 1000 + 1) + " giây"), true);
-            } else {
-                net.minecraft.util.hit.HitResult hit = serverPlayer.raycast(1000, 1.0f, false);
-                if (hit.getType() == net.minecraft.util.hit.HitResult.Type.MISS) {
-                    player.sendMessage(Text.literal("Không thấy mục tiêu"), true);
-                } else {
-                    lastUse.put(player.getUuid(), now);
-                    String type = stack.getNbt().getString(TAG);
-                    if (type.equals("cubic") && stack.getNbt().contains("CubicCount")) {
-                        type = "cubic:" + stack.getNbt().getInt("CubicCount")
-                                + ":" + stack.getNbt().getInt("CubicSize");
-                    }
-                    Strikes.fire(serverWorld, serverPlayer, hit.getPos(), type);
-                    player.fishHook.discard();
-                    // Cần "inf": giữ link và không trừ độ bền
-                    if (!stack.getNbt().getBoolean("Infinite")) {
-                        // Link chỉ dùng được 1 lần: gỡ ra, muốn bắn nữa thì link lại
-                        stack.getNbt().remove(TAG);
-                        stack.getNbt().remove("CubicCount");
-                        stack.getNbt().remove("CubicSize");
-                        String name = stack.getName().getString();
-                        if (name.equals("Nuke Shot") || name.equals("Stab Shot")
-                                || name.startsWith("Cubic Nuke")) {
-                            stack.removeCustomName();
-                        }
-                        stack.damage(4, serverPlayer, p -> p.sendToolBreakStatus(hand));
-                    }
-                    return TypedActionResult.success(stack);
-                }
-            }
-            return TypedActionResult.pass(stack);
+            release.run();
+            RELEASES.remove(release);
+            return true;
         });
     }
 
-    private static boolean allowed(ServerPlayerEntity player) {
-        return player.hasPermissionLevel(2)
-                || player.getServerWorld().getGameRules().getBoolean(EVERYONE);
-    }
-
-    // Điều kiện lấy đồ: có quyền và đang đứng trên đá nam châm
-    private static boolean canUseMachine(ServerPlayerEntity player) {
-        if (!allowed(player)) {
-            player.sendMessage(Text.literal("Bạn không có quyền dùng máy Orbital"), false);
-            return false;
-        }
-        if (!player.getServerWorld().getBlockState(player.getBlockPos().down())
-                .isOf(Blocks.LODESTONE)) {
-            player.sendMessage(Text.literal(
-                    "Hãy đứng trên máy Orbital (đá nam châm)"), false);
-            return false;
-        }
-        return true;
-    }
-
-    private static void openGiveMenu(ServerPlayerEntity player) {
-        SimpleInventory items = new SimpleInventory(27);
-        items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Lấy Nuke Shot")));
-        items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Lấy Stab Shot")));
-        items.setStack(14, new ItemStack(Items.TNT_MINECART).setCustomName(Text.literal("Lấy Cubic Nuke")));
-        player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
-                (syncId, inventory, p) -> new GiveMenu(syncId, inventory, items),
-                Text.literal("Máy Orbital")));
-    }
-
-    private static class GiveMenu extends GenericContainerScreenHandler {
-        GiveMenu(int syncId, PlayerInventory inventory, Inventory items) {
-            super(ScreenHandlerType.GENERIC_9X3, syncId, inventory, items, 3);
-        }
-
-        @Override
-        public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
-            if ((slot == 11 || slot == 14 || slot == 15) && player instanceof ServerPlayerEntity serverPlayer) {
-                if (canUseMachine(serverPlayer)) {
-                    giveRod(serverPlayer, slot == 11 ? "nuke"
-                            : slot == 14 ? "cubic" : "stab");
+    // Tải chunk của buồng stasis. Chỉ hoạt động nếu có ngọc ender của người chơi trong buồng
+    static void pressPlate(ServerWorld world, ServerPlayerEntity player, BlockPos pos) {
+        int cx = pos.getX() >> 4;
+        int cz = pos.getZ() >> 4;
+        List<int[]> forced = new ArrayList<>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (world.setChunkForced(cx + dx, cz + dz, true)) {
+                    forced.add(new int[] {cx + dx, cz + dz});
                 }
-                serverPlayer.closeHandledScreen();
             }
-            syncState();
         }
-
-        @Override
-        public ItemStack quickMove(PlayerEntity player, int slot) {
-            return ItemStack.EMPTY;
-        }
-    }
-
-    private static void openMenu(ServerPlayerEntity player, Hand hand, BlockPos plate) {
-        SimpleInventory items = new SimpleInventory(27);
-        items.setStack(11, new ItemStack(Items.TNT).setCustomName(Text.literal("Nuke Shot")));
-        items.setStack(14, new ItemStack(Items.TNT_MINECART).setCustomName(Text.literal("Cubic Nuke")));
-        items.setStack(13, new ItemStack(Items.ENDER_PEARL).setCustomName(Text.literal("Stasis")));
-        items.setStack(15, new ItemStack(Items.ARROW).setCustomName(Text.literal("Stab Shot")));
-        player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
-                (syncId, inventory, p) -> new LinkMenu(syncId, inventory, items, hand, plate),
-                Text.literal("Chọn đòn")));
-    }
-
-    // Menu kiểu rương: chỉ để bấm, không lấy được đồ
-    private static class LinkMenu extends GenericContainerScreenHandler {
-        private final Hand hand;
-        private final BlockPos plate;
-
-        LinkMenu(int syncId, PlayerInventory inventory, Inventory items, Hand hand,
-                 BlockPos plate) {
-            super(ScreenHandlerType.GENERIC_9X3, syncId, inventory, items, 3);
-            this.hand = hand;
-            this.plate = plate;
-        }
-
-        @Override
-        public void onSlotClick(int slot, int button, SlotActionType action, PlayerEntity player) {
-            ItemStack rod = player.getStackInHand(hand);
-            if ((slot == 11 || (slot >= 13 && slot <= 15)) && rod.isOf(Items.FISHING_ROD)
-                    && player instanceof ServerPlayerEntity serverPlayer) {
-                String type = slot == 11 ? "nuke"
-                        : slot == 13 ? "stasis" : slot == 14 ? "cubic" : "stab";
-                rod.getOrCreateNbt().putString(TAG, type);
-                rod.getOrCreateNbt().remove("CubicCount");
-                rod.getOrCreateNbt().remove("Infinite");
-                if (slot == 13) {
-                    rod.getOrCreateNbt().putLong("StasisPos", plate.asLong());
-                    rod.getOrCreateNbt().putString("StasisDim",
-                            serverPlayer.getServerWorld().getRegistryKey().getValue().toString());
-                }
-                player.sendMessage(Text.literal("Đã link " + type), true);
-                serverPlayer.closeHandledScreen();
-            }
-            syncState(); // trả màn hình người chơi về đúng trạng thái
-        }
-
-        @Override
-        public ItemStack quickMove(PlayerEntity player, int slot) {
-            return ItemStack.EMPTY;
-        }
-    }
-
-    // /strike nuke <x> <z>  và  /strike stab <x> <z>
-    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> aim(
-            String type) {
-        return literal(type).then(argument("x", IntegerArgumentType.integer())
-                .then(argument("z", IntegerArgumentType.integer()).executes(c -> {
-                    ServerPlayerEntity player = c.getSource().getPlayerOrThrow();
-                    Strikes.fireAt(c.getSource().getWorld(), player,
-                            IntegerArgumentType.getInteger(c, "x"),
-                            IntegerArgumentType.getInteger(c, "z"), type);
-                    return 1;
-                })));
-    }
-
-    // Băng đạn đã nạp nhưng chưa gắn vào cần, mỗi người chơi một cái
-    private final Map<UUID, NbtList> pending = new HashMap<>();
-
-    private int load(ServerCommandSource source, BlockPos pos, String type)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        NbtList magazine = pending.computeIfAbsent(
-                source.getPlayerOrThrow().getUuid(), id -> new NbtList());
-        NbtCompound shot = new NbtCompound();
-        shot.putInt("x", pos.getX());
-        shot.putInt("y", pos.getY());
-        shot.putInt("z", pos.getZ());
-        shot.putString("type", type);
-        magazine.add(shot);
-        source.sendFeedback(() -> Text.literal("Đã nạp " + type + ", băng đạn có "
-                + magazine.size() + ". Gõ /orbital strike link magazine"), false);
-        return 1;
-    }
-
-    // Gắn đúng một dòng trong danh sách vào cần đang cầm
-    private int linkOne(ServerCommandSource source, int number)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        ItemStack rod = player.getMainHandStack();
-        NbtList loaded = pending.get(player.getUuid());
-        if (!rod.isOf(Items.FISHING_ROD) || loaded == null || number > loaded.size()) {
-            source.sendError(Text.literal("Cầm cần câu và chọn số có trong list"));
-            return 0;
-        }
-        NbtList one = new NbtList();
-        one.add(loaded.getCompound(number - 1).copy());
-        loaded.remove(number - 1);
-        rod.getOrCreateNbt().put(MAGAZINE, one);
-        rod.getOrCreateNbt().putBoolean("MagazineMulti", false);
-        source.sendFeedback(() -> Text.literal("Đã gắn dòng " + number + " vào cần"), false);
-        return 1;
-    }
-
-    private static String displayName(String type) {
-        return switch (type) {
-            case "nuke" -> "Nuke Shot";
-            case "stab" -> "Stab Shot";
-            case "cubic" -> "Cubic Nuke";
-            default -> type;
+        Runnable release = () -> forced.forEach(c -> world.setChunkForced(c[0], c[1], false));
+        RELEASES.add(release);
+        int[] age = {0};
+        List<EnderPearlEntity> pearls = new ArrayList<>();
+        BooleanSupplier finish = () -> {
+            release.run();
+            RELEASES.remove(release);
+            return true;
         };
-    }
-
-    private int linkMagazine(ServerCommandSource source, boolean multi)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        ItemStack rod = player.getMainHandStack();
-        NbtList loaded = pending.get(player.getUuid());
-        if (!rod.isOf(Items.FISHING_ROD) || loaded == null) {
-            source.sendError(Text.literal("Hãy nạp đạn trước và cầm cần câu ở tay chính"));
-            return 0;
-        }
-        rod.getOrCreateNbt().put(MAGAZINE, loaded);
-        rod.getOrCreateNbt().putBoolean("MagazineMulti", multi);
-        pending.remove(player.getUuid());
-        source.sendFeedback(() -> Text.literal("Đã gắn " + loaded.size() + " phát vào cần"), false);
-        return 1;
-    }
-
-    // Băng đang nạp; nếu không có thì là băng trong cần đang cầm
-    private NbtList currentMagazine(ServerPlayerEntity player) {
-        NbtList loaded = pending.get(player.getUuid());
-        if (loaded != null) {
-            return loaded;
-        }
-        NbtCompound nbt = player.getMainHandStack().getNbt();
-        return nbt == null ? new NbtList() : nbt.getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
-    }
-
-    private int remove(ServerCommandSource source, int number)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        NbtList magazine = currentMagazine(source.getPlayerOrThrow());
-        if (number > magazine.size()) {
-            source.sendError(Text.literal("Không có dòng số " + number));
-            return 0;
-        }
-        magazine.remove(number - 1);
-        source.sendFeedback(() -> Text.literal("Đã xoá dòng " + number), false);
-        return 1;
-    }
-
-    private static void fireShot(ServerWorld world, ServerPlayerEntity player, NbtCompound shot) {
-        String type = shot.getString("type");
-        Strikes.fire(world, player, new Vec3d(shot.getInt("x") + 0.5,
-                shot.getInt("y"), shot.getInt("z") + 0.5),
-                // ground: TNT hiện ngay tại toạ độ rồi toả ra
-                type.equals("ground") ? "groundnuke" : type);
-    }
-
-    private int list(ServerCommandSource source)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        show(source, "Chưa gắn vào cần:", pending.getOrDefault(player.getUuid(), new NbtList()));
-        NbtCompound nbt = player.getMainHandStack().getNbt();
-        if (nbt != null && nbt.contains(MAGAZINE)) {
-            show(source, "Trong cần đang cầm:",
-                    nbt.getList(MAGAZINE, NbtElement.COMPOUND_TYPE));
-        }
-        return 1;
-    }
-
-    private static void show(ServerCommandSource source, String title, NbtList shots) {
-        source.sendFeedback(() -> Text.literal(title + (shots.isEmpty() ? " (trống)" : "")), false);
-        for (int i = 0; i < shots.size(); i++) {
-            NbtCompound shot = shots.getCompound(i);
-            String line = (i + 1) + ". " + shot.getString("type") + "  " + shot.getInt("x")
-                    + " " + shot.getInt("y") + " " + shot.getInt("z");
-            source.sendFeedback(() -> Text.literal(line), false);
-        }
-    }
-
-    // number = 0: bắn hết danh sách; khác 0: bắn đúng dòng đó
-    private int fireList(ServerCommandSource source, int number)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        NbtList shots = pending.get(player.getUuid());
-        if (shots == null || shots.isEmpty() || number > shots.size()) {
-            source.sendError(Text.literal("Không có phát đó trong danh sách"));
-            return 0;
-        }
-        if (number > 0) {
-            fireShot(source.getWorld(), player, shots.getCompound(number - 1));
-            shots.remove(number - 1);
-        } else {
-            for (int i = 0; i < shots.size(); i++) {
-                fireShot(source.getWorld(), player, shots.getCompound(i));
+        TASKS.add(() -> {
+            age[0]++;
+            if (age[0] < 40) {
+                return false;
             }
-            shots.clear();
+            if (age[0] == 40) {
+                pearls.addAll(world.getEntitiesByClass(EnderPearlEntity.class,
+                        new Box(pos).expand(8), pearl -> {
+                            NbtCompound nbt = pearl.writeNbt(new NbtCompound());
+                            return nbt.containsUuid("Owner")
+                                    && nbt.getUuid("Owner").equals(player.getUuid());
+                        }));
+                // Đóng mọi cửa sập đang mở quanh ngọc (cách tối đa 2 block)
+                int closed = 0;
+                for (EnderPearlEntity pearl : pearls) {
+                    for (BlockPos near : BlockPos.iterateOutwards(pearl.getBlockPos(), 2, 2, 2)) {
+                        BlockState state = world.getBlockState(near);
+                        if (state.getBlock() instanceof TrapdoorBlock && state.get(Properties.OPEN)) {
+                            world.setBlockState(near, state.with(Properties.OPEN, false), 3);
+                            closed++;
+                        }
+                    }
+                }
+                if (closed == 0) {
+                    player.sendMessage(Text.literal(pearls.isEmpty()
+                            ? "Buồng stasis không có ngọc ender của bạn"
+                            : "Không thấy cửa sập đang mở cạnh ngọc"), false);
+                    return finish.getAsBoolean();
+                }
+                return false;
+            }
+            // Cùng chiều thì game tự tele. Khác chiều: đợi ngọc rơi trúng đất rồi mới đưa về
+            for (EnderPearlEntity pearl : pearls) {
+                if (pearl.isRemoved()) {
+                    if (!player.isDisconnected() && player.isAlive()
+                            && player.getServerWorld() != world) {
+                        player.teleport(world, pearl.getX(), pearl.getY(), pearl.getZ(),
+                                player.getYaw(), player.getPitch());
+                        player.damage(world.getDamageSources().fall(), 5.0f);
+                    }
+                    return finish.getAsBoolean();
+                }
+            }
+            return age[0] >= 200 && finish.getAsBoolean();
+        });
+    }
+
+    // Bắn theo toạ độ: tự tìm độ cao mặt đất
+    static void fireAt(ServerWorld world, ServerPlayerEntity owner, int x, int z, String type) {
+        world.getChunk(x >> 4, z >> 4);
+        int y = world.getTopY(Heightmap.Type.WORLD_SURFACE, x, z);
+        fire(world, owner, new Vec3d(x + 0.5, y, z + 0.5), type);
+    }
+
+    private static void call(ServerWorld world, ServerPlayerEntity owner, Vec3d target, String type) {
+        if (type.equals("nuke")) {
+            nuke(world, owner, target);
+        } else if (type.equals("groundnuke")) {
+            groundNuke(world, owner, target);
+        } else if (type.startsWith("cubic")) {
+            cubic(world, owner, target);
+        } else if (type.equals("stab")) {
+            stab(world, owner, target);
         }
-        source.sendFeedback(() -> Text.literal("Đã bắn, còn " + shots.size()), false);
-        return 1;
     }
 
-    private int clear(ServerCommandSource source)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        pending.remove(player.getUuid());
-        ItemStack rod = player.getMainHandStack();
-        if (rod.getNbt() != null) {
-            rod.getNbt().remove(MAGAZINE);
+    // Một quả lõi rơi xuống, rồi bung thành 10 vòng toả ra. Không có âm thanh riêng.
+    private static void nuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
+        TntEntity core = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
+        int[] age = {0};
+        TASKS.add(() -> {
+            if (++age[0] < BURST_AFTER) {
+                return false;
+            }
+            Vec3d from = core.getPos();
+            core.discard();
+            burst(world, owner, target, from);
+            return true;
+        });
+    }
+
+    private static void burst(ServerWorld world, ServerPlayerEntity owner,
+                              Vec3d target, Vec3d from) {
+        boolean damage = world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE);
+        List<TntEntity> falling = new ArrayList<>();
+        // Một quả ở tâm, rồi 10 vòng bán kính 6 đến 51 block
+        if (damage) {
+            falling.add(spawn(world, owner, from, Vec3d.ZERO, 200));
         }
-        source.sendFeedback(() -> Text.literal("Đã xoá băng đạn"), false);
-        return 1;
-    }
-
-    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> giveNode(
-            String type) {
-        return literal(type)
-                .executes(c -> give(c.getSource(), type, 1, false))
-                .then(argument("so_luong", IntegerArgumentType.integer(1, 36))
-                        .executes(c -> give(c.getSource(), type,
-                                IntegerArgumentType.getInteger(c, "so_luong"), false))
-                        .then(argument("inf", BoolArgumentType.bool())
-                                .executes(c -> give(c.getSource(), type,
-                                        IntegerArgumentType.getInteger(c, "so_luong"),
-                                        BoolArgumentType.getBool(c, "inf")))));
-    }
-
-    // so_luong là số cần câu
-    private static int give(ServerCommandSource source, String type, int amount, boolean infinite)
-            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        for (int i = 0; i < amount; i++) {
-            giveRod(player, type, infinite);
+        for (int ring = 0; ring < rings; ring++) {
+            int count = count(ring);
+            double radius = radius(ring);
+            for (int i = 0; i < count; i++) {
+                // xê dịch ngẫu nhiên dọc theo vòng, tạo cụm dày và khoảng hở
+                double offset = (world.random.nextDouble() - 0.5) * 3;
+                double angle = Math.PI * 2 * (i + offset) / count;
+                double spread = jitter(world, ring);
+                double cos = Math.cos(angle) * spread;
+                double sin = Math.sin(angle) * spread;
+                if (damage) {
+                    double speed = radius / 41.2;
+                    TntEntity tnt = spawn(world, owner, from,
+                            new Vec3d(cos * speed, 0, sin * speed), 200);
+                    falling.add(tnt);
+                } else {
+                    world.createExplosion(null, target.x + cos * radius, target.y,
+                            target.z + sin * radius, 4.0f, World.ExplosionSourceType.NONE);
+                }
+            }
         }
-        return amount;
+        // Quả nào chạm block thì nổ, không xuyên qua
+        TASKS.add(() -> {
+            falling.removeIf(tnt -> {
+                if (tnt.isOnGround()) {
+                    tnt.setVelocity(Vec3d.ZERO); // đứng yên tại chỗ rơi
+                    tnt.setFuse(30); // chạm đất 1,5 giây sau mới nổ
+                    return true;
+                }
+                return tnt.isRemoved();
+            });
+            return falling.isEmpty();
+        });
     }
 
-    private static int showSettings(ServerCommandSource source) {
-        source.sendFeedback(() -> Text.literal("rings=" + Strikes.rings + "  size=" + Strikes.size
-                + "  tnt=" + Strikes.percent + "%"), false);
-        return 1;
-    }
-
-    private static void giveRod(ServerPlayerEntity player, String type) {
-        giveRod(player, type, false);
-    }
-
-    private static void giveRod(ServerPlayerEntity player, String type, boolean infinite) {
-        ItemStack rod = new ItemStack(Items.FISHING_ROD);
-        rod.getOrCreateNbt().putString(TAG, type);
-        rod.getOrCreateNbt().putBoolean("Infinite", infinite);
-        rod.setCustomName(Text.literal(displayName(type) + (infinite ? " inf" : "")));
-        if (!player.getInventory().insertStack(rod)) {
-            player.dropItem(rod, false);
+    // TNT hiện ngay dưới chân, bung vọt lên và toả ra, rơi xuống đất rồi mới nổ
+    private static void groundNuke(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
+        if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
+            burst(world, owner, target, target); // chế độ không phá block
+            return;
         }
+        List<TntEntity> falling = new ArrayList<>();
+        falling.add(spawn(world, owner, target, new Vec3d(0, 0.45, 0), 200));
+        for (int ring = 0; ring < rings; ring++) {
+            int count = count(ring);
+            double base = radius(ring) / 16.6; // bay khoảng 20 tick thì chạm đất
+            for (int i = 0; i < count; i++) {
+                double offset = (world.random.nextDouble() - 0.5) * 3;
+                double angle = Math.PI * 2 * (i + offset) / count;
+                double speed = base * jitter(world, ring);
+                falling.add(spawn(world, owner, target, new Vec3d(
+                        Math.cos(angle) * speed, 0.45, Math.sin(angle) * speed), 200));
+            }
+        }
+        int[] age = {0};
+        TASKS.add(() -> {
+            // bỏ qua vài tick đầu, lúc TNT chưa kịp rời mặt đất
+            if (++age[0] < 5) {
+                return false;
+            }
+            falling.removeIf(tnt -> {
+                if (tnt.isOnGround()) {
+                    tnt.setVelocity(Vec3d.ZERO);
+                    tnt.setFuse(20); // chạm đất 1 giây sau thì nổ
+                    return true;
+                }
+                return tnt.isRemoved();
+            });
+            return falling.isEmpty();
+        });
+    }
+
+    // Cubic: 1 quả TNT làm ngòi, nó nổ thì cả đống TNT bung ra và lao xuống
+    private static void cubic(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
+        if (!world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE)) {
+            burst(world, owner, target, target); // chế độ không phá block
+            return;
+        }
+        TntEntity fuse = spawn(world, owner, target.add(0, 100, 0), Vec3d.ZERO, 200);
+        int[] age = {0};
+        TASKS.add(() -> {
+            if (++age[0] < 30) {
+                return false;
+            }
+            Vec3d from = fuse.getPos();
+            fuse.discard();
+            world.createExplosion(null, from.x, from.y, from.z, 4.0f,
+                    World.ExplosionSourceType.NONE); // ngòi nổ, không phá gì
+
+            List<TntEntity> falling = new ArrayList<>();
+            falling.add(spawn(world, owner, from, new Vec3d(0, -3.9, 0), 80));
+            for (int ring = 0; ring < rings; ring++) {
+                int count = count(ring);
+                double base = radius(ring) / 19.2; // đủ bán kính sau khoảng 24 tick
+                for (int i = 0; i < count; i++) {
+                    double offset = (world.random.nextDouble() - 0.5) * 3;
+                    double angle = Math.PI * 2 * (i + offset) / count;
+                    double speed = base * jitter(world, ring);
+                    falling.add(spawn(world, owner, from, new Vec3d(
+                            Math.cos(angle) * speed, -3.9, Math.sin(angle) * speed), 80));
+                }
+            }
+            TASKS.add(() -> {
+                falling.removeIf(tnt -> {
+                    if (tnt.isOnGround()) {
+                        tnt.setVelocity(Vec3d.ZERO); // đứng yên tại chỗ rơi
+                        tnt.setFuse(10); // chạm đất 0,5 giây sau thì nổ
+                        return true;
+                    }
+                    return tnt.isRemoved();
+                });
+                return falling.isEmpty();
+            });
+            return true;
+        });
+    }
+
+    // Cột TNT thật từ trên mặt đất xuống tới đáy, nổ cùng lúc
+    private static void stab(ServerWorld world, ServerPlayerEntity owner, Vec3d target) {
+        boolean damage = world.getGameRules().getBoolean(SkyStrike.BLOCK_DAMAGE);
+        for (double y = target.y + 15; y > world.getBottomY(); y -= 1) {
+            if (damage) {
+                TntEntity tnt = spawn(world, owner, new Vec3d(target.x, y, target.z),
+                        Vec3d.ZERO, 2);
+                tnt.setNoGravity(true); // giữ nguyên vị trí thành cột
+            } else {
+                world.createExplosion(null, target.x, y, target.z, 4.0f,
+                        World.ExplosionSourceType.NONE);
+            }
+        }
+        sound(world, target, SoundEvents.ENTITY_GENERIC_EXPLODE, 1.5f);
+    }
+
+    private static TntEntity spawn(ServerWorld world, ServerPlayerEntity owner,
+                                   Vec3d pos, Vec3d velocity, int fuse) {
+        TntEntity tnt = new TntEntity(world, pos.x, pos.y, pos.z, owner);
+        tnt.setVelocity(velocity);
+        tnt.setFuse(fuse);
+        world.spawnEntity(tnt);
+        return tnt;
+    }
+
+    private static void sound(ServerWorld world, Vec3d pos,
+                              net.minecraft.sound.SoundEvent event, float pitch) {
+        world.playSound(null, pos.x, pos.y, pos.z, event, SoundCategory.PLAYERS, 4.0f, pitch);
     }
 }
