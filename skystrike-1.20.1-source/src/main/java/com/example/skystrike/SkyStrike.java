@@ -106,10 +106,18 @@ public class SkyStrike implements ModInitializer {
                                             Strikes.percent = IntegerArgumentType.getInteger(c, "n");
                                             return showSettings(c.getSource());
                                         })))
+                                .then(literal("durability").then(argument("n", IntegerArgumentType.integer(1, 64))
+                                        .executes(c -> {
+                                            Strikes.durability = IntegerArgumentType.getInteger(c, "n");
+                                            wearAll(c.getSource());
+                                            return showSettings(c.getSource());
+                                        })))
                                 .then(literal("reset").executes(c -> {
                                     Strikes.rings = 10;
                                     Strikes.size = 51;
                                     Strikes.percent = 100;
+                                    Strikes.durability = 4;
+                                    wearAll(c.getSource());
                                     return showSettings(c.getSource());
                                 })))
                         .then(aim("nuke"))
@@ -345,6 +353,9 @@ public class SkyStrike implements ModInitializer {
                     rod.getOrCreateNbt().putString("StasisDim",
                             serverPlayer.getServerWorld().getRegistryKey().getValue().toString());
                 }
+                if (slot != 13) {
+                    wear(rod, 1);
+                }
                 player.sendMessage(Text.literal("Đã link " + type), true);
                 serverPlayer.closeHandledScreen();
             }
@@ -403,6 +414,7 @@ public class SkyStrike implements ModInitializer {
         loaded.remove(number - 1);
         rod.getOrCreateNbt().put(MAGAZINE, one);
         rod.getOrCreateNbt().putBoolean("MagazineMulti", false);
+        wear(rod, 1);
         source.sendFeedback(() -> Text.literal("Đã gắn dòng " + number + " vào cần"), false);
         return 1;
     }
@@ -427,6 +439,7 @@ public class SkyStrike implements ModInitializer {
         }
         rod.getOrCreateNbt().put(MAGAZINE, loaded);
         rod.getOrCreateNbt().putBoolean("MagazineMulti", multi);
+        wear(rod, multi ? 1 : loaded.size());
         pending.remove(player.getUuid());
         source.sendFeedback(() -> Text.literal("Đã gắn " + loaded.size() + " phát vào cần"), false);
         return 1;
@@ -541,9 +554,33 @@ public class SkyStrike implements ModInitializer {
         return amount;
     }
 
+    // Đặt độ bền còn lại của cần; ít nhất đủ cho số phát đang nạp
+    private static void wear(ItemStack rod, int shots) {
+        int left = Math.max(Strikes.durability, 4 * (shots - 1) + 1);
+        rod.setDamage(Math.max(0, rod.getMaxDamage() - left));
+    }
+
+    // Áp dụng cho mọi cần Orbital trong túi của người chơi đang online
+    private static void wearAll(ServerCommandSource source) {
+        for (ServerPlayerEntity player : source.getServer().getPlayerManager().getPlayerList()) {
+            for (int i = 0; i < player.getInventory().size(); i++) {
+                ItemStack rod = player.getInventory().getStack(i);
+                if (!rod.isOf(Items.FISHING_ROD) || rod.getNbt() == null) {
+                    continue;
+                }
+                String type = rod.getNbt().getString(TAG);
+                boolean loaded = rod.getNbt().contains(MAGAZINE);
+                if (loaded || (!type.isEmpty() && !type.equals("stasis"))) {
+                    NbtList magazine = rod.getNbt().getList(MAGAZINE, NbtElement.COMPOUND_TYPE);
+                    wear(rod, rod.getNbt().getBoolean("MagazineMulti") ? 1 : magazine.size());
+                }
+            }
+        }
+    }
+
     private static int showSettings(ServerCommandSource source) {
         source.sendFeedback(() -> Text.literal("rings=" + Strikes.rings + "  size=" + Strikes.size
-                + "  tnt=" + Strikes.percent + "%"), false);
+                + "  tnt=" + Strikes.percent + "%  durability=" + Strikes.durability), false);
         return 1;
     }
 
@@ -555,6 +592,7 @@ public class SkyStrike implements ModInitializer {
         ItemStack rod = new ItemStack(Items.FISHING_ROD);
         rod.getOrCreateNbt().putString(TAG, type);
         rod.getOrCreateNbt().putBoolean("Infinite", infinite);
+        wear(rod, 1);
         rod.setCustomName(Text.literal(displayName(type) + (infinite ? " inf" : "")));
         if (!player.getInventory().insertStack(rod)) {
             player.dropItem(rod, false);
