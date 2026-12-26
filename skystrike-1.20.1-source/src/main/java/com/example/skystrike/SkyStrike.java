@@ -91,7 +91,7 @@ public class SkyStrike implements ModInitializer {
                                 .then(giveNode("cubic")))
                         .then(literal("setting")
                                 .executes(c -> showSettings(c.getSource()))
-                                .then(literal("rings").then(argument("n", IntegerArgumentType.integer(1, 15))
+                                .then(literal("rings").then(argument("n", IntegerArgumentType.integer(1, 31))
                                         .executes(c -> {
                                             Strikes.rings = IntegerArgumentType.getInteger(c, "n");
                                             return showSettings(c.getSource());
